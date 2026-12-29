@@ -1,0 +1,238 @@
+name: Vulnerability scans
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'security/**']
+  schedule:
+    # Monday at 03:17 UTC (away from the busy start of the hour).
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Do not cancel scheduled reports when a push happens at the same time.
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+
+env:
+  TRIVY_IMAGE: aquasec/trivy:0.77.0
+
+jobs:
+  go-vuln:
+    name: Go dependency vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+      - name: Scan Go source and dependencies
+        shell: bash
+        run: |
+          set +e
+          "$(go env GOPATH)/bin/govulncheck" ./... 2>&1 | tee "$RUNNER_TEMP/govulncheck.txt"
+          statuses=("${PIPESTATUS[@]}")
+          status=${statuses[0]}
+          if [ "${statuses[1]}" -ne 0 ]; then status=${statuses[1]}; fi
+          set -e
+          if [ "$status" -eq 0 ]; then
+            echo 'Go scan passed.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Go scan found vulnerabilities or failed (exit $status). See the log and artifact." >> "$GITHUB_STEP_SUMMARY"
+            echo '::error::govulncheck reported vulnerabilities or failed.'
+          fi
+          exit "$status"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: govulncheck-report
+          path: ${{ runner.temp }}/govulncheck.txt
+          retention-days: 30
+
+  repository:
+    name: Filesystem and configuration vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Scan source dependencies and deployment configuration
+        shell: bash
+        run: |
+          # Run the scanner in an isolated container without the Docker socket.
+          docker run --rm --volume "$GITHUB_WORKSPACE:/project:ro" "$TRIVY_IMAGE" fs \
+            --scanners vuln,misconfig --severity HIGH,CRITICAL \
+            --skip-dirs /project/.git --exit-code 1 --format table /project \
+            2>&1 | tee "$RUNNER_TEMP/trivy-fs.txt"
+      - name: Scan summary
+        if: always()
+        run: |
+          echo 'Trivy filesystem scan: ${{ job.status }}. See the log and report artifact for findings.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: trivy-filesystem-report
+          path: ${{ runner.temp }}/trivy-fs.txt
+          retention-days: 30
+
+  image:
+    name: Container vulnerabilities (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build current image with fresh base layers
+        run: docker build --pull --platform linux/${{ matrix.arch }} -t boxer-index:security .
+      - name: Export image
+        run: docker save -o "$RUNNER_TEMP/boxer-image.tar" boxer-index:security
+      - name: Scan image OS and application dependencies
+        shell: bash
+        run: |
+          docker run --rm --volume "$RUNNER_TEMP/boxer-image.tar:/image.tar:ro" "$TRIVY_IMAGE" image \
+            --input /image.tar --scanners vuln --severity HIGH,CRITICAL \
+            --exit-code 1 --format table 2>&1 | tee "$RUNNER_TEMP/trivy-image.txt"
+      - name: Scan summary
+        if: always()
+        run: |
+          echo 'Trivy image scan (${{ matrix.arch }}): ${{ job.status }}. See the log and report artifact.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: trivy-image-${{ matrix.arch }}-report
+          path: ${{ runner.temp }}/trivy-image.txt
+          retention-days: 30
+
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: go
+            build-mode: manual
+          - language: javascript-typescript
+            build-mode: none
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        if: matrix.language == 'go'
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+      - name: Build Go application for analysis
+        if: matrix.language == 'go'
+        run: go build -o "$RUNNER_TEMP/boxer-index" ./...
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}
+          output: ${{ runner.temp }}/codeql-results
+      - name: Check CodeQL security findings
+        shell: bash
+        run: |
+          shopt -s nullglob
+          reports=("$RUNNER_TEMP"/codeql-results/*.sarif)
+          if [ "${#reports[@]}" -eq 0 ]; then
+            echo '::error::CodeQL produced no SARIF report.'
+            exit 1
+          fi
+          count=$(jq -es '[.[].runs[].results[]?] | length' "${reports[@]}")
+          echo "CodeQL reported $count result(s). See the Security tab and SARIF artifact." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$count" -gt 0 ]; then
+            echo "::error::CodeQL reported $count result(s)."
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: codeql-${{ matrix.language }}-report
+          path: ${{ runner.temp }}/codeql-results/*.sarif
+          retention-days: 30
+
+  report:
+    name: Weekly security issue report
+    needs: [go-vuln, repository, image, codeql]
+    if: ${{ always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: boxer-index-security-issue
+      cancel-in-progress: false
+    steps:
+      # No source checkout or execution of PR code in this write-enabled job.
+      - uses: actions/github-script@v8
+        env:
+          GO_RESULT: ${{ needs.go-vuln.result }}
+          FS_RESULT: ${{ needs.repository.result }}
+          IMAGE_RESULT: ${{ needs.image.result }}
+          CODEQL_RESULT: ${{ needs.codeql.result }}
+        with:
+          script: |
+            const marker = '<!-- boxer-index-security-report -->';
+            const title = 'Weekly vulnerability scan: findings or scan failures';
+            const repo = context.repo;
+            const runUrl = `${context.serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${context.runId}`;
+            const status = [
+              ['Go dependencies', process.env.GO_RESULT],
+              ['Filesystem and configuration', process.env.FS_RESULT],
+              ['AMD64 / ARM64 images', process.env.IMAGE_RESULT],
+              ['CodeQL (Go / JavaScript)', process.env.CODEQL_RESULT],
+            ];
+            const failed = status.some(([, result]) => result !== 'success');
+            const body = [marker, 'Automated security scan report.', '',
+              `Latest run: ${runUrl}`, `Commit: ${context.sha}`, '',
+              '| Scan | Result |', '| --- | --- |',
+              ...status.map(([name, result]) => `| ${name} | ${result} |`), '',
+              'Review the run logs and downloadable reports for vulnerability details or scanner errors.',
+              `CodeQL alerts: ${context.serverUrl}/${repo.owner}/${repo.repo}/security/code-scanning`,
+              '', 'This issue is updated on subsequent scheduled or default-branch manual scans.',
+            ].join('\n');
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              ...repo, state: 'open', per_page: 100,
+            });
+            const issue = issues.find(i => !i.pull_request && i.user?.login === 'github-actions[bot]' && i.body?.startsWith(marker));
+            if (failed) {
+              if (issue) {
+                await github.rest.issues.update({...repo, issue_number: issue.number, title, body});
+              } else {
+                await github.rest.issues.create({...repo, title, body});
+              }
+            } else if (issue) {
+              await github.rest.issues.createComment({...repo, issue_number: issue.number,
+                body: `All security checks passed: ${runUrl}`});
+              await github.rest.issues.update({...repo, issue_number: issue.number, body, state: 'closed', state_reason: 'completed'});
+            }

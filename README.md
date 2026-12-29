@@ -182,6 +182,21 @@ TEST_DATABASE_URL='postgres://user:password@localhost:5432/boxer_test?sslmode=di
 
 Integration tests create/drop an isolated temporary schema. The test verifies two overlapping sources, generation boundaries, offspring indexing, excluding unrelated dogs, repeat runs, conflict detection and preventing invalid parent links. Unit tests cover identity selection, CSV parsing, the API adapter and HTTP auth/CSRF. CI runs the tests with PostgreSQL 17 and checks that the Docker image builds. A Docker Swarm deployment has not been exercised on an actual cluster in this workspace.
 
+## Automated vulnerability scanning
+
+The **Vulnerability scans** workflow runs for every pull request (including its updates), on pushes to `main` and `security/**`, and each Monday at 03:17 UTC. It can also be started manually in GitHub Actions once the workflow is on the default branch.
+
+| Scan | Scope and failure policy |
+|---|---|
+| govulncheck | Go standard library and dependencies; fails on reachable known vulnerabilities or scan errors. |
+| Trivy filesystem | Source dependencies and supported configuration files; fails for HIGH or CRITICAL findings. |
+| Trivy images | Freshly built `linux/amd64` and `linux/arm64` application images, including OS and application dependencies; fails for HIGH or CRITICAL findings, including unfixed findings. |
+| CodeQL | Static security analysis of Go and browser JavaScript; fails on reported results or scan errors and uploads findings to GitHub code scanning. |
+
+Check the workflow run's job summaries, logs and downloadable reports (retained for 30 days). CodeQL findings are also available in the repository's **Security → Code scanning** tab. Advanced CodeQL setup must not conflict with an enabled default CodeQL setup. Fork PR workflows use restricted tokens, and GitHub may require approval before running them. No registry credentials or other custom secrets are required; the security workflow never publishes images.
+
+A scheduled run (or a manual run on the default branch) creates or updates one GitHub issue if any scan finds issues or fails to complete successfully. The issue links to the run and its reports; it is closed automatically after all checks pass. Pull request results are reported as checks, not as public issue spam. Scheduled execution and manual dispatch become available after the workflow is merged into `main`. Add these checks to your branch protection rules if you want failing scans to block merges.
+
 ## Scope of this initial release
 
 This initial implementation focuses on targeted indexing and identity integrity. Future work: rich multi-generation pedigree views, fuzzy/manual merge workflows, genotype/health/title ingestion, COI/AVK and mating analysis, PDF imports, per-source rate control and additional explicitly authorised provider connectors. It is not a certified pedigree registry.
