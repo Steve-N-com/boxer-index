@@ -167,9 +167,11 @@ No automatic bulk scraping of publicly searchable websites is included. Obtain a
 | SOURCE_API_URL | Optional authorised adapter URL |
 | SOURCE_API_TOKEN / SOURCE_API_TOKEN_FILE | Optional bearer token |
 
-The _FILE form takes precedence where supported. Schema creation is automatic at startup; future schema migrations will need an explicit versioning mechanism. No public sign-up, remote administration or unauthenticated API beyond a minimal health endpoint.
+The _FILE form takes precedence where supported. Schema creation is automatic at startup; future schema migrations will need an explicit versioning mechanism. No public sign-up, remote administration or unauthenticated API beyond a minimal health endpoint. The configured admin password is converted at startup into a randomly salted PBKDF2-HMAC-SHA256 verifier (600,000 iterations); the application retains only the verifier for authentication. Password checks are constant-time after derivation, with at most four concurrent derivations per process. Keep the existing password secret and use HTTPS at the reverse proxy; rate-limit exposed login requests there.
 
 ## Development and verification
+
+Use Go 1.27.5 or later. CI and the container build use the latest Go 1.27 patch release. The runtime image reapplies available Alpine package updates when it is built and published.
 
 ```sh
 go mod download

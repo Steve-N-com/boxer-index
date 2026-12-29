@@ -1,12 +1,13 @@
-FROM golang:1.25-alpine AS build
+FROM golang:1.27-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY *.go schema.sql ./
 COPY web ./web
 RUN CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o /boxer-index .
-FROM alpine:3.22
-RUN apk add --no-cache ca-certificates
+FROM alpine:3.22 AS runtime
+# Apply available Alpine security fixes, including packages from the base image.
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates
 COPY --from=build /boxer-index /usr/local/bin/boxer-index
 USER 65532:65532
 EXPOSE 8080

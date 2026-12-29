@@ -86,24 +86,38 @@ func TestAPIConnector(t *testing.T) {
 	}
 }
 func TestHTTPAuthAndCSRF(t *testing.T) {
-	h := App{User: "admin", Password: "longpassword"}.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	auth, err := newPasswordVerifier("longpassword")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := App{User: "admin", Auth: auth}.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
 	for _, tc := range []struct {
-		auth, csrf bool
-		want       int
-	}{{false, false, 401}, {true, false, 403}, {true, true, 204}} {
-		r := httptest.NewRequest("POST", "/api/roots", strings.NewReader("{}"))
-		if tc.auth {
-			r.SetBasicAuth("admin", "longpassword")
-		}
-		if tc.csrf {
-			r.Header.Set("X-Boxer-Request", "1")
-			r.Header.Set("Content-Type", "application/json")
-		}
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		if w.Code != tc.want {
-			t.Fatalf("status %d, want %d", w.Code, tc.want)
-		}
+		name, user, password string
+		csrf                 bool
+		want                 int
+	}{
+		{"missing credentials", "", "", false, 401},
+		{"wrong username", "other", "longpassword", true, 401},
+		{"wrong password", "admin", "wrongpassword", true, 401},
+		{"short password", "admin", "long", true, 401},
+		{"no CSRF header", "admin", "longpassword", false, 403},
+		{"valid", "admin", "longpassword", true, 204},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest("POST", "/api/roots", strings.NewReader("{}"))
+			if tc.user != "" {
+				r.SetBasicAuth(tc.user, tc.password)
+			}
+			if tc.csrf {
+				r.Header.Set("X-Boxer-Request", "1")
+				r.Header.Set("Content-Type", "application/json")
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != tc.want {
+				t.Fatalf("status %d, want %d", w.Code, tc.want)
+			}
+		})
 	}
 }
 func testDB(t *testing.T) *sql.DB {
