@@ -1,0 +1,187 @@
+# Boxer Index
+
+A private, selective Boxer pedigree index. Go, PostgreSQL and an embedded responsive web interface. One service hosts the UI/API and background indexer; a second service hosts PostgreSQL. There are no external frontend dependencies.
+
+## What is implemented
+
+- Select a Boxer by registered name, registry/registration number, date of birth or existing internal dog ID.
+- Independently enable ancestor and offspring traversal. Generation limits are per root; zero means unlimited. Offspring indexing is disabled by default.
+- Optionally traverse ancestors of discovered offspring, using the root's ancestor depth setting.
+- Upload an authorised JSON or CSV source file. Records go into a **separate source catalogue**. Only selected family branches enter the canonical dog database. Refresh a root after updating its catalogue.
+- Configure an optional authorised HTTP adapter. No named public registry scraper is shipped or enabled. The adapter is a contract, not an assertion that any registry offers such an API.
+- Persistent background jobs: generation-aware work de-duplication, leased claims, up to five attempts with backoff, periodic refreshes and explicit reindexing. Multiple roots can share canonical dogs. Pausing a root or changing its settings invalidates its old run.
+- Conservative automatic identity resolution, source observations, parentage links, conflict review and cycle checks. Existing canonical dogs remain after indexing is disabled.
+- Browser-based root management, search, dog details, parent/offspring links, source evidence, job status and conflict acknowledgment.
+- HTTP Basic authentication, write-request CSRF protection, Docker secrets, health check, Docker Compose, Swarm/Traefik stack and CI.
+
+## Quick start with Docker Compose
+
+Install Docker with the Compose plugin. Copy the example environment file and replace both passwords with **different**, strong values (use URL-safe letters/digits or hex for the database password).
+
+```sh
+cp .env.example .env
+# Edit .env (do not commit it).
+docker compose up -d --build
+```
+
+Open http://localhost:18081 and log in with the configured APP_USER (default admin) and APP_PASSWORD. The local Compose port binds to loopback only. For remote access, use HTTPS with a reverse proxy or VPN; Basic authentication is not encrypted over HTTP.
+
+### Try it with fictional test data
+
+1. Open Data sources and upload `examples/demo.json` with source name `Demo`.
+2. Optionally upload `examples/second-source.csv` with source name `Second demo`. These intentionally overlap and contain only fictional dogs.
+3. Choose Indexing roots → Index a dog. Enter `Milo of Meadow Court`, registry `DEMO`, registration `001`.
+4. Enable ancestors with limit 1, leave offspring off. Within a few seconds the dog and two parents appear. Two source observations attach to Milo if both files are imported.
+5. Increase ancestors to unlimited (0). The additional grandparent appears.
+6. Enable offspring with limit 1. Juniper appears. Her other parent is not indexed until you enable ancestors of discovered offspring.
+7. The unrelated dog stays in the source catalogue and never enters the canonical database.
+
+All data is stored in the named PostgreSQL volume.
+
+## Docker Swarm deployment
+
+The example uses the user's existing `traefik_proxy` overlay and the host `boxer-index.swarm.r1`. Change router labels, network, entry point and hostname to match your Traefik configuration. TLS must be configured on Traefik; this stack does not provision certificates. The DB is on a separate internal overlay with no published port.
+
+### Published container images
+
+The included GitHub workflows run tests on pushes and pull requests, then publish
+a single multi-platform Linux image (AMD64 and ARM64) to GHCR after successful
+checks on the default branch, the optional develop branch, or a v-prefixed tag.
+
+Image: `ghcr.io/steve-n-com/boxer-index`
+
+- Default branch: `latest`, branch name, and full commit SHA (prefixed with `sha-`).
+- Develop: `develop` and commit SHA; never replaces `latest` unless develop itself is the default branch.
+- Version tags such as `v0.1.0`: `v0.1.0`, `0.1.0` and commit SHA.
+- Pull requests: CI only, no publication.
+
+Publishing uses the built-in GitHub Actions token with package write permission;
+no additional publishing secret is required. The publish workflow verifies that
+the pushed manifest includes both platforms. GHCR may initialize the package as
+private; for a private image authenticate Docker to GHCR and pass registry
+credentials when deploying to Swarm. Repository and package access are separate
+settings. You can manually trigger the Publish Docker images to GHCR workflow
+from a supported branch or tag.
+
+The default Swarm image is `ghcr.io/steve-n-com/boxer-index:latest`.
+To build independently, use:
+
+```sh
+docker buildx build --platform linux/amd64,linux/arm64 \
+  -t ghcr.io/steve-n-com/boxer-index:0.1.0 --push .
+```
+
+Authenticate to your registry first. For a single-node trial, `docker build -t boxer-index:local .` may suffice if the app is constrained to that node. Swarm does not build images from a stack file.
+
+### Database placement and secrets
+
+Run on a Swarm manager. Pin PostgreSQL to exactly one storage node with a durable local volume (or change the volume to an explicitly supported shared storage driver). The sample is not a highly available database.
+
+```sh
+docker node update --label-add boxer-data=true YOUR_DB_NODE
+# Create traefik_proxy only if it does not already exist:
+# docker network create --driver overlay --attachable traefik_proxy
+
+# Bash: generate secrets without typing passwords into the shell history.
+dbpass=$(openssl rand -hex 32)
+apppass=$(openssl rand -hex 32)
+printf '%s' "$dbpass" | docker secret create boxer_db_password -
+printf '%s' "$apppass" | docker secret create boxer_app_password -
+printf 'postgres://boxer:%s@db:5432/boxer?sslmode=disable' "$dbpass" | docker secret create boxer_database_url -
+# Save apppass securely in your password manager before unsetting.
+printf 'Application admin password: %s\n' "$apppass"
+unset dbpass apppass
+
+export BOXER_IMAGE=ghcr.io/steve-n-com/boxer-index:latest
+docker stack deploy --with-registry-auth -c stack.yml boxer
+```
+
+Alternatively use Portainer: create the external secrets, label the DB node, paste/upload `stack.yml`, set BOXER_IMAGE to the desired published image tag, and deploy. Open your configured HTTPS hostname and log in as admin.
+
+PostgreSQL uses `sslmode=disable` inside the isolated database overlay in these examples. For stricter network confidentiality, use encrypted overlay networking and/or configure PostgreSQL TLS with a verified certificate and update DATABASE_URL. Only deploy on a trusted network; the app is authenticated but designed for one private administrator, not multi-tenant use.
+
+The stack uses stop-first updates, one app replica and one DB replica. The worker uses database claims and application transaction locks, but no production multi-replica stress test is included. Back up the DB volume regularly and verify restoration. For example, on the DB node, dump the database without a pseudo-terminal:
+
+```sh
+docker exec <postgres-container> pg_dump -U boxer -d boxer -Fc > boxer.dump
+```
+
+Use a new/empty database to test restoring the dump with pg_restore. Retain secret values separately. Rotating a database secret also requires changing the PostgreSQL role password; replacing a secret alone does not change a password in an existing volume.
+
+## Source import formats
+
+JSON is an array of records:
+
+```json
+[
+  {
+    "id": "source-123",
+    "name": "Example Boxer",
+    "registry": "NHSB",
+    "registration": "1234567",
+    "dob": "2021-08-15",
+    "sex": "M",
+    "colour": "Brindle",
+    "url": "https://example.invalid/record/123",
+    "sire": {"id":"source-456","name":"Example Sire","registry":"NHSB","registration":"2345678","sex":"M"},
+    "dam": {"id":"source-789","name":"Example Dam","registry":"NHSB","registration":"3456789","sex":"F"}
+  }
+]
+```
+
+Each record needs a stable source-specific ID and a name; a parent needs a name and preferably the corresponding stable source ID or registry + registration. Other fields are optional. Dates use YYYY-MM-DD. Sex is M, F or empty. Registry and registration must be supplied together. Don't invent identifiers for missing dogs. Import one source under a stable source name; source ID uniqueness is scoped to the source.
+
+CSV uses `id,name,registry,registration,dob,sex,colour,url` and optional `sire_id,sire_name,sire_registry,sire_registration,sire_dob,sire_sex,dam_id,dam_name,dam_registry,dam_registration,dam_dob,dam_sex` columns. See the included samples. Uploads are incremental upserts, not replacement snapshots; deleted source rows are not inferred. JSON/CSV are implemented; PDF/OCR, Excel and OPSX are not yet implemented. Use an authorised conversion to CSV first. Upload limit: 20 MiB JSON body, 50,000 rows, smaller batches recommended. The source catalogue stores the uploaded source data locally, including unselected dogs, in order to support lookups; it is excluded from canonical dog listings. If even local staging of unrelated dogs is undesirable, use a curated file or the remote adapter instead.
+
+## Authorised HTTP source adapter
+
+Set SOURCE_API_URL to the base URL of a service you control or have permission to access. Optional SOURCE_API_TOKEN / SOURCE_API_TOKEN_FILE supplies a Bearer token. The adapter itself must enforce the upstream licence, permitted rate, source coverage, and any restrictions. Only one remote adapter is configured in this first release; it can aggregate approved upstream sources using unique IDs. Uploaded catalogues can have arbitrary independent source names.
+
+The application calls:
+
+```text
+GET {base}/search?name=...&dob=...&registry=...&registration=...
+GET {base}/offspring?name=...&dob=...&registry=...&registration=...
+```
+
+Both return HTTP 200 and a JSON array in the same format as the import records (empty array for no result). Search returns candidates for the selected dog; offspring returns its direct offspring with a verifiable sire/dam reference (same stable source ID, registry and number, or same name and birth date). Only the first known registry is sent. Include all relevant records in a response; paging is not implemented. Results are capped at 10,000 rows and 8 MiB per request, HTTP timeout 30 seconds; each job has a two-minute maximum runtime. Redirects are rejected. The worker runs serially, retries failed calls and queries offspring only within the configured depth. No live source is configured by default. In Swarm, if a token is required create an external secret, mount it and set SOURCE_API_TOKEN_FILE to its path. Keep tokens out of images and Git.
+
+## Identity rules and limitations
+
+Dog ID is independent of source record IDs and national registrations. Exact registry + normalised registration or source + source ID is strong evidence; exact normalised name + date of birth is an additional match when sex and known identifiers do not contradict. Case, punctuation and spaces are normalised; diacritics are retained. The name of the first canonical record is preserved. Raw source observations provide provenance.
+
+A name-only seed can resolve a unique candidate, or multiple compatible candidates that share strong identity evidence. Ambiguous matches are left for review. Name-only offspring references are **not** attached without corroboration. A parent record with no source ID, registration or birth date may remain a distinct provisional dog. Strong identities that point to multiple existing canonical dogs are recorded as conflicts rather than merging graphs destructively. The UI can add verified birth date / registration details to a selected dog and acknowledge conflicts; it does not yet provide manual merge/unmerge or an automated reconciliation of already-created ambiguous provisional graphs. Acknowledgment only removes the item from the open review list, not the underlying conflict or the separate records.
+
+The first populated canonical birth date, sex and colour are retained rather than overwritten; source identity/date/sex conflicts, conflicting parents and cycles are flagged. Alternate colours and names remain in observations. No probabilistic fuzzy matching or ownership/microchip collection. Do not upload human personal information; the application only needs dog identification and lineage fields.
+
+No automatic bulk scraping of publicly searchable websites is included. Obtain appropriate authorisation before connecting a registry. A private instance does not eliminate terms or database rights. Named external sources require a compatible export or a separately implemented, authorised adapter.
+
+## Configuration
+
+| Variable | Description |
+|---|---|
+| DATABASE_URL or DATABASE_URL_FILE | Required PostgreSQL DSN |
+| APP_PASSWORD or APP_PASSWORD_FILE | Required, minimum 12 characters |
+| APP_USER | admin by default |
+| LISTEN_ADDR | :8080 by default |
+| SOURCE_API_URL | Optional authorised adapter URL |
+| SOURCE_API_TOKEN / SOURCE_API_TOKEN_FILE | Optional bearer token |
+
+The _FILE form takes precedence where supported. Schema creation is automatic at startup; future schema migrations will need an explicit versioning mechanism. No public sign-up, remote administration or unauthenticated API beyond a minimal health endpoint.
+
+## Development and verification
+
+```sh
+go mod download
+go vet ./...
+go test -v ./...
+node --check web/app.js
+# Run PostgreSQL integration tests against a dedicated test database.
+TEST_DATABASE_URL='postgres://user:password@localhost:5432/boxer_test?sslmode=disable' go test -v ./...
+```
+
+Integration tests create/drop an isolated temporary schema. The test verifies two overlapping sources, generation boundaries, offspring indexing, excluding unrelated dogs, repeat runs, conflict detection and preventing invalid parent links. Unit tests cover identity selection, CSV parsing, the API adapter and HTTP auth/CSRF. CI runs the tests with PostgreSQL 17 and checks that the Docker image builds. A Docker Swarm deployment has not been exercised on an actual cluster in this workspace.
+
+## Scope of this initial release
+
+This initial implementation focuses on targeted indexing and identity integrity. Future work: rich multi-generation pedigree views, fuzzy/manual merge workflows, genotype/health/title ingestion, COI/AVK and mating analysis, PDF imports, per-source rate control and additional explicitly authorised provider connectors. It is not a certified pedigree registry.
