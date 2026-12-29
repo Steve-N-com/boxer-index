@@ -1,0 +1,73 @@
+version: "3.8"
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: boxer
+      POSTGRES_USER: boxer
+      POSTGRES_PASSWORD_FILE: /run/secrets/boxer_db_password
+    secrets:
+      - boxer_db_password
+    volumes:
+      - boxer-db:/var/lib/postgresql/data
+    networks:
+      - database
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U boxer -d boxer"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.boxer-data == true
+      update_config:
+        order: stop-first
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+  app:
+    image: ${BOXER_IMAGE:-ghcr.io/steve-n-com/boxer-index:latest}
+    environment:
+      APP_USER: admin
+      APP_PASSWORD_FILE: /run/secrets/boxer_app_password
+      DATABASE_URL_FILE: /run/secrets/boxer_database_url
+      SOURCE_API_URL: ${SOURCE_API_URL:-}
+    secrets:
+      - boxer_app_password
+      - boxer_database_url
+    networks:
+      - database
+      - traefik_proxy
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+      update_config:
+        order: stop-first
+      labels:
+        - "swarmdns.service=boxer-index"
+        - "traefik.enable=true"
+        - "traefik.swarm.network=traefik_proxy"
+        - "traefik.docker.network=traefik_proxy"
+        - "traefik.http.routers.boxer-index.rule=Host(`boxer-index.swarm.r1`)"
+        - "traefik.http.routers.boxer-index.entrypoints=websecure"
+        - "traefik.http.routers.boxer-index.tls=true"
+        - "traefik.http.services.boxer-index.loadbalancer.server.port=8080"
+volumes:
+  boxer-db:
+networks:
+  database:
+    driver: overlay
+    internal: true
+  traefik_proxy:
+    external: true
+secrets:
+  boxer_db_password:
+    external: true
+  boxer_app_password:
+    external: true
+  boxer_database_url:
+    external: true

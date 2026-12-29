@@ -1,0 +1,304 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"time"
+)
+
+type Worker struct {
+	DB        *sql.DB
+	Connector Connector
+}
+
+func (w Worker) schedule(ctx context.Context) error {
+	tx, e := w.DB.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	if e = lock(ctx, tx); e != nil {
+		return e
+	}
+	ids, e := idsFor(ctx, tx, `SELECT dog_id FROM roots r WHERE enabled AND next_run<=now() AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.root_id=r.dog_id AND j.run=r.run AND j.state IN ('queued','running')) LIMIT 100`)
+	if e != nil {
+		return e
+	}
+	for _, id := range ids {
+		if e = startRun(ctx, tx, id); e != nil {
+			return e
+		}
+	}
+	// Jobs for obsolete root runs can never run again.
+	if _, e = tx.ExecContext(ctx, `DELETE FROM jobs j USING roots r WHERE j.root_id=r.dog_id AND j.run<>r.run`); e != nil {
+		return e
+	}
+	return tx.Commit()
+}
+func (w Worker) claim(ctx context.Context) (Job, error) {
+	var j Job
+	// Recover leases, but mark repeatedly interrupted work failed.
+	_, e := w.DB.ExecContext(ctx, `UPDATE jobs SET state=CASE WHEN attempts>=5 THEN 'failed' ELSE 'queued' END,available_at=now(),lease_until=NULL,error='worker lease expired' WHERE state='running' AND lease_until<now()`)
+	if e != nil {
+		return j, e
+	}
+	e = w.DB.QueryRowContext(ctx, `WITH next AS (SELECT j.id FROM jobs j JOIN roots r ON r.dog_id=j.root_id AND r.run=j.run WHERE r.enabled AND j.state='queued' AND j.available_at<=now() ORDER BY j.depth,j.id FOR UPDATE OF j SKIP LOCKED LIMIT 1) UPDATE jobs j SET state='running',attempts=attempts+1,lease_until=now()+interval '5 minutes',updated_at=now() FROM next WHERE j.id=next.id RETURNING j.id,j.root_id,j.run,j.dog_id,j.direction,j.depth,j.attempts`).Scan(&j.ID, &j.RootID, &j.Run, &j.DogID, &j.Direction, &j.Depth, &j.Attempts)
+	return j, e
+}
+func (w Worker) fail(ctx context.Context, j Job, e error) {
+	msg := e.Error()
+	if len(msg) > 1000 {
+		msg = msg[:1000]
+	}
+	_, x := w.DB.ExecContext(ctx, `UPDATE jobs SET state=CASE WHEN attempts>=5 THEN 'failed' ELSE 'queued' END,error=$3,available_at=now()+interval '30 seconds'*power(2,attempts-1),lease_until=NULL,updated_at=now() WHERE id=$1 AND attempts=$2 AND state='running'`, j.ID, j.Attempts, msg)
+	if x != nil {
+		log.Printf("job %d error update: %v", j.ID, x)
+	}
+}
+func (w Worker) process(ctx context.Context, j Job) error {
+	d, e := dogByID(ctx, w.DB, j.DogID)
+	if e != nil {
+		return e
+	}
+	ids, e := sourceIDs(ctx, w.DB, d.ID)
+	if e != nil {
+		return e
+	}
+	r, e := getRoot(ctx, w.DB, j.RootID)
+	if e != nil {
+		return e
+	}
+	if r.Run != j.Run || !r.Enabled {
+		return nil
+	}
+	local, e := catalogueFind(ctx, w.DB, d, false)
+	if e != nil {
+		return e
+	}
+	remote, e := w.Connector.fetch(ctx, d, false)
+	if e != nil {
+		return e
+	}
+	all := append(local, remote...)
+	selected, ambiguous := exactCandidates(d, all, ids)
+	// Resolve identity first before looking for descendants, which may depend on newly
+	// discovered registrations. A second lookup is performed inside this job after commit.
+	tx, e := w.DB.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	if e = lock(ctx, tx); e != nil {
+		return e
+	}
+	current, e := getRoot(ctx, tx, j.RootID)
+	if e != nil {
+		return e
+	}
+	if current.Run != j.Run || !current.Enabled {
+		return nil
+	}
+	var active bool
+	if e = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM jobs WHERE id=$1 AND attempts=$2 AND state='running' AND lease_until>now())", j.ID, j.Attempts).Scan(&active); e != nil {
+		return e
+	}
+	if !active {
+		return nil
+	}
+	if ambiguous {
+		if e = conflict(ctx, tx, d.ID, "lookup", fmt.Sprint(d.ID), "ambiguous or insufficient identity evidence", all); e != nil {
+			return e
+		}
+	}
+	isUp := j.Direction == "up" || j.Direction == "up-offspring"
+	for _, s := range selected {
+		_, e = storeRecord(ctx, tx, s.Source, s.Record, d.ID)
+		if errors.Is(e, errConflict) {
+			if e = conflict(ctx, tx, d.ID, s.Source, s.Record.ID, "conflicting dog identity", s.Record); e != nil {
+				return e
+			}
+			continue
+		}
+		if e != nil {
+			return e
+		}
+		if isUp && depthAllowed(j.Depth, current.AncestorLimit) {
+			for _, p := range []struct {
+				ref  *Ref
+				role string
+			}{{s.Record.Sire, "sire"}, {s.Record.Dam, "dam"}} {
+				if _, e = addParent(ctx, tx, d.ID, p.ref, p.role, s.Source, s.Record.ID); e != nil {
+					return e
+				}
+			}
+		}
+	}
+	if isUp && depthAllowed(j.Depth, current.AncestorLimit) {
+		d, e = dogByID(ctx, tx, d.ID)
+		if e != nil {
+			return e
+		}
+		for _, p := range []*int64{d.SireID, d.DamID} {
+			if p != nil {
+				if e = enqueue(ctx, tx, current, *p, j.Direction, j.Depth+1); e != nil {
+					return e
+				}
+			}
+		}
+	}
+	if e = tx.Commit(); e != nil {
+		return e
+	}
+	// Only query offspring at depths strictly below the requested generation limit.
+	var children []Sourced
+	if j.Direction == "down" && depthAllowed(j.Depth, r.OffspringLimit) {
+		d, e = dogByID(ctx, w.DB, j.DogID)
+		if e != nil {
+			return e
+		}
+		ids, e = sourceIDs(ctx, w.DB, d.ID)
+		if e != nil {
+			return e
+		}
+		local, e = catalogueFind(ctx, w.DB, d, true)
+		if e != nil {
+			return e
+		}
+		remote, e = w.Connector.fetch(ctx, d, true)
+		if e != nil {
+			return e
+		}
+		children = append(local, remote...)
+	}
+	tx, e = w.DB.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	if e = lock(ctx, tx); e != nil {
+		return e
+	}
+	current, e = getRoot(ctx, tx, j.RootID)
+	if e != nil {
+		return e
+	}
+	if current.Run != j.Run || !current.Enabled {
+		return nil
+	}
+	if e = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM jobs WHERE id=$1 AND attempts=$2 AND state='running' AND lease_until>now())", j.ID, j.Attempts).Scan(&active); e != nil {
+		return e
+	}
+	if !active {
+		return nil
+	}
+	if j.Direction == "down" && depthAllowed(j.Depth, current.OffspringLimit) {
+		for _, s := range children {
+			role := ""
+			if s.Record.Sire != nil && matches(d, *s.Record.Sire, s.Source, ids) {
+				role = "sire"
+			}
+			if s.Record.Dam != nil && matches(d, *s.Record.Dam, s.Source, ids) {
+				if role != "" {
+					continue
+				}
+				role = "dam"
+			}
+			// Names alone are deliberately not sufficient to attach an offspring.
+			if role == "" {
+				if e = conflict(ctx, tx, d.ID, s.Source, s.Record.ID, "unverified offspring relationship", s.Record); e != nil {
+					return e
+				}
+				continue
+			}
+			child, e := storeRecord(ctx, tx, s.Source, s.Record, 0)
+			if errors.Is(e, errConflict) {
+				if e = conflict(ctx, tx, d.ID, s.Source, s.Record.ID, "conflicting offspring identity", s.Record); e != nil {
+					return e
+				}
+				continue
+			}
+			if e != nil {
+				return e
+			}
+			e = setParent(ctx, tx, child, d.ID, role, s.Source, s.Record.ID, s.Record)
+			if errors.Is(e, errConflict) {
+				continue
+			}
+			if e != nil {
+				return e
+			}
+		}
+		known, e := idsFor(ctx, tx, "SELECT id FROM dogs WHERE sire_id=$1 OR dam_id=$1", d.ID)
+		if e != nil {
+			return e
+		}
+		for _, child := range known {
+			if e = enqueue(ctx, tx, current, child, "down", j.Depth+1); e != nil {
+				return e
+			}
+			if current.OffspringAncestors {
+				if e = enqueue(ctx, tx, current, child, "up-offspring", 0); e != nil {
+					return e
+				}
+			}
+		}
+	}
+	note := ""
+	if len(selected) == 0 {
+		note = "No verified source record found"
+	}
+	if ambiguous {
+		note = "Identity review required"
+	}
+	_, e = tx.ExecContext(ctx, `UPDATE jobs SET state='done',error=$3,lease_until=NULL,updated_at=now() WHERE id=$1 AND attempts=$2 AND state='running'`, j.ID, j.Attempts, note)
+	if e != nil {
+		return e
+	}
+	return tx.Commit()
+}
+func (w Worker) Run(ctx context.Context) {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	last := time.Time{}
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if time.Since(last) > 10*time.Second {
+			if e := w.schedule(ctx); e != nil {
+				log.Printf("schedule: %v", e)
+			}
+			last = time.Now()
+		}
+		j, e := w.claim(ctx)
+		if errors.Is(e, sql.ErrNoRows) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			continue
+		}
+		if e != nil {
+			log.Printf("claim: %v", e)
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			continue
+		}
+		c, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		e = w.process(c, j)
+		cancel()
+		if e != nil {
+			log.Printf("job %d failed: %v", j.ID, e)
+			f, done := context.WithTimeout(context.Background(), 5*time.Second)
+			w.fail(f, j, e)
+			done()
+		}
+	}
+}

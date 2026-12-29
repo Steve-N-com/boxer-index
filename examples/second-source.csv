@@ -1,0 +1,4 @@
+id,name,registry,registration,dob,sex,colour,sire_id,sire_name,sire_registry,sire_registration,sire_dob,sire_sex,dam_id,dam_name,dam_registry,dam_registration,dam_dob,dam_sex
+s-1,MILO OF MEADOW COURT,DEMO,001,2020-05-01,M,Brindle,s-2,Oak of Meadow Court,DEMO,002,2016-03-01,M,s-3,Hazel of Meadow Court,DEMO,003,2017-06-02,F
+s-2,Oak of Meadow Court,DEMO,002,2016-03-01,M,,,,,,,,,,,,,
+s-3,Hazel of Meadow Court,DEMO,003,2017-06-02,F,,,,,,,,,,,,,

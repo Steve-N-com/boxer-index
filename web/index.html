@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Boxer Index</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<body>
+<div class="layout">
+<aside class="sidebar">
+ <a class="brand" href="#overview"><img src="/favicon.svg" alt="" width="42" height="42"><span>Boxer Index<small>Pedigree research</small></span></a>
+ <nav aria-label="Main navigation">
+  <a href="#overview" data-nav="overview"><span class="navicon">▦</span> Overview</a>
+  <a href="#dogs" data-nav="dogs"><span class="navicon">◎</span> Dogs</a>
+  <a href="#roots" data-nav="roots"><span class="navicon">⌘</span> Indexing roots</a>
+  <a href="#sources" data-nav="sources"><span class="navicon">▤</span> Data sources</a>
+  <a href="#jobs" data-nav="jobs"><span class="navicon">↻</span> Indexing queue</a>
+  <a href="#review" data-nav="review"><span class="navicon">◇</span> Review conflicts <span id="review-count" class="nav-count"></span></a>
+ </nav>
+ <div class="sidebar-footer"><span class="status-dot"></span> Private pedigree database</div>
+</aside>
+<main><header class="topbar"><div id="breadcrumb">Workspace / Overview</div><button id="refresh-page" class="quiet" title="Refresh current page">↻ Refresh</button></header>
+<div id="notice" role="status" hidden></div>
+<section id="view" aria-live="polite"><div class="empty">Loading your database…</div></section>
+</main></div>
+<dialog id="dialog"><form id="dialog-form"><div class="dialog-header"><h2 id="dialog-title">Index a dog</h2><button class="quiet" type="button" id="close-dialog" aria-label="Close dialog">✕</button></div><div id="dialog-body"></div><footer><button type="button" class="secondary" id="cancel-dialog">Cancel</button><button type="submit" class="primary" id="dialog-submit">Save</button></footer><p id="dialog-error" role="alert"></p></form></dialog>
+</body></html>
