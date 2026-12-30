@@ -80,7 +80,7 @@ INSERT INTO source_request_gate(id) VALUES(1) ON CONFLICT DO NOTHING;
 
 -- Separate persistent cooldowns for approved public registries.
 ALTER TABLE source_request_gate DROP CONSTRAINT IF EXISTS source_request_gate_id_check;
-INSERT INTO source_request_gate(id) VALUES(2),(3),(4),(5),(6),(7) ON CONFLICT DO NOTHING;
+INSERT INTO source_request_gate(id) VALUES(2),(3),(4),(5),(6),(7),(8) ON CONFLICT DO NOTHING;
 
 -- User-provided profile links are hints, not verified observations.
 CREATE TABLE IF NOT EXISTS registry_seeds (
