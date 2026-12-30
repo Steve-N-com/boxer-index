@@ -24,9 +24,10 @@ type Sourced struct {
 type Connector struct {
 	Base, Token string
 	Client      *http.Client
+	Gate        *sourceGate
 }
 
-func (c Connector) fetch(ctx context.Context, d Dog, offspring bool) ([]Sourced, error) {
+func (c Connector) fetch(ctx context.Context, d Dog, offspring bool) (recordsOut []Sourced, err error) {
 	if c.Base == "" {
 		return nil, nil
 	}
@@ -65,19 +66,52 @@ func (c Connector) fetch(ctx context.Context, d Dog, offspring bool) ([]Sourced,
 		return nil, e
 	}
 	req.Header.Set("Accept", "application/json")
+	// Identify the application rather than impersonating a browser.
+	req.Header.Set("User-Agent", "Boxer-Index (+https://github.com/Steve-N-com/boxer-index)")
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
+	if c.Gate == nil {
+		return nil, errors.New("online source pacing is not configured")
+	}
+	reservation, e := c.Gate.acquire(ctx)
+	if e != nil {
+		return nil, e
+	}
+	var delay time.Duration
+	failures := 0
+	// Use a short independent context even when a request is cancelled; the
+	// reservation must record the cooldown before another dog may be fetched.
+	defer func() {
+		finishCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if finishErr := c.Gate.finish(finishCtx, reservation, delay, failures); finishErr != nil {
+			err = errors.Join(err, fmt.Errorf("save online source cooldown: %w", finishErr))
+			recordsOut = nil
+		}
+	}()
 	resp, e := c.Client.Do(req)
 	if e != nil {
+		failures, delay = sourceBackoff(reservation.failures, 0, 0)
+		// The request URL may contain private adapter query parameters.
+		var urlErr *url.Error
+		if errors.As(e, &urlErr) {
+			e = urlErr.Err
+		}
 		return nil, fmt.Errorf("authorised API request failed: %w", e)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
+		retry := retryAfter(resp.Header.Get("Retry-After"), time.Now())
+		if resp.StatusCode == 429 || resp.StatusCode >= 500 || resp.StatusCode == 401 || resp.StatusCode == 403 || retry > 0 {
+			failures, delay = sourceBackoff(reservation.failures, resp.StatusCode, retry)
+			return nil, fmt.Errorf("authorised API status %d; source cooldown %s", resp.StatusCode, delay)
+		}
 		return nil, fmt.Errorf("authorised API status %d", resp.StatusCode)
 	}
 	data, e := io.ReadAll(io.LimitReader(resp.Body, 8<<20+1))
 	if e != nil {
+		failures, delay = sourceBackoff(reservation.failures, 0, 0)
 		return nil, e
 	}
 	if len(data) > 8<<20 {
@@ -100,7 +134,7 @@ func (c Connector) fetch(ctx context.Context, d Dog, offspring bool) ([]Sourced,
 	return result, nil
 }
 func newConnector(base, token string) Connector {
-	return Connector{base, token, &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	return Connector{Base: base, Token: token, Client: &http.Client{Timeout: sourceRequestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, Gate: &sourceGate{Pacing: sourcePacing{10 * time.Second, 20 * time.Second}}}
 }
 func catalogueImport(ctx context.Context, tx *sql.Tx, source, filename string, records []Record) error {
 	if e := sourceName(source); e != nil {

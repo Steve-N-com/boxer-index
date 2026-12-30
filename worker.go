@@ -45,13 +45,22 @@ func (w Worker) claim(ctx context.Context) (Job, error) {
 	if e != nil {
 		return j, e
 	}
-	e = w.DB.QueryRowContext(ctx, `WITH next AS (SELECT j.id FROM jobs j JOIN roots r ON r.dog_id=j.root_id AND r.run=j.run WHERE r.enabled AND j.state='queued' AND j.available_at<=now() ORDER BY j.depth,j.id FOR UPDATE OF j SKIP LOCKED LIMIT 1) UPDATE jobs j SET state='running',attempts=attempts+1,lease_until=now()+interval '5 minutes',updated_at=now() FROM next WHERE j.id=next.id RETURNING j.id,j.root_id,j.run,j.dog_id,j.direction,j.depth,j.attempts`).Scan(&j.ID, &j.RootID, &j.Run, &j.DogID, &j.Direction, &j.Depth, &j.Attempts)
+	e = w.DB.QueryRowContext(ctx, `WITH next AS (SELECT j.id FROM jobs j JOIN roots r ON r.dog_id=j.root_id AND r.run=j.run WHERE r.enabled AND j.state='queued' AND j.available_at<=now() AND (NOT $1 OR EXISTS(SELECT 1 FROM source_request_gate WHERE id=1 AND next_request_at<=clock_timestamp())) ORDER BY j.depth,j.id FOR UPDATE OF j SKIP LOCKED LIMIT 1) UPDATE jobs j SET state='running',attempts=attempts+1,lease_until=now()+interval '5 minutes',updated_at=now() FROM next WHERE j.id=next.id RETURNING j.id,j.root_id,j.run,j.dog_id,j.direction,j.depth,j.attempts`, w.Connector.Base != "").Scan(&j.ID, &j.RootID, &j.Run, &j.DogID, &j.Direction, &j.Depth, &j.Attempts)
 	return j, e
 }
 func (w Worker) fail(ctx context.Context, j Job, e error) {
 	msg := e.Error()
 	if len(msg) > 1000 {
 		msg = msg[:1000]
+	}
+	// Waiting for an existing shared cooldown is not a failed network attempt.
+	var deferred *sourceDeferred
+	if errors.As(e, &deferred) {
+		_, x := w.DB.ExecContext(ctx, `UPDATE jobs SET state='queued',attempts=GREATEST(0,attempts-1),error=$3,available_at=GREATEST(now(),$4),lease_until=NULL,updated_at=now() WHERE id=$1 AND attempts=$2 AND state='running'`, j.ID, j.Attempts, msg, deferred.Until)
+		if x != nil {
+			log.Printf("job %d defer update: %v", j.ID, x)
+		}
+		return
 	}
 	_, x := w.DB.ExecContext(ctx, `UPDATE jobs SET state=CASE WHEN attempts>=5 THEN 'failed' ELSE 'queued' END,error=$3,available_at=now()+interval '30 seconds'*power(2,attempts-1),lease_until=NULL,updated_at=now() WHERE id=$1 AND attempts=$2 AND state='running'`, j.ID, j.Attempts, msg)
 	if x != nil {
@@ -306,7 +315,7 @@ func (w Worker) Run(ctx context.Context) {
 			}
 			continue
 		}
-		c, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		c, cancel := context.WithTimeout(ctx, 4*time.Minute)
 		e = w.process(c, j)
 		cancel()
 		if e != nil {

@@ -67,3 +67,13 @@ INSERT INTO source_locations(dog_id,source,source_id,kind,relation,location)
  SELECT dog_id,source,source_id,'url','record',payload->>'url' FROM observations
  WHERE jsonb_typeof(payload->'url')='string' AND payload->>'url' ~* '^https?://' AND octet_length(payload->>'url')<=1000
  ON CONFLICT DO NOTHING;
+
+-- A shared gate for the single authorised remote adapter. Persist both the
+-- inter-request delay and backoff so restarting or scaling cannot reset them.
+CREATE TABLE IF NOT EXISTS source_request_gate (
+ id int PRIMARY KEY CHECK(id=1),
+ next_request_at timestamptz NOT NULL DEFAULT now(),
+ revision bigint NOT NULL DEFAULT 0,
+ failures int NOT NULL DEFAULT 0 CHECK(failures BETWEEN 0 AND 6)
+);
+INSERT INTO source_request_gate(id) VALUES(1) ON CONFLICT DO NOTHING;
