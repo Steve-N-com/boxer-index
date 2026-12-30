@@ -47,6 +47,7 @@ type App struct {
 	User       string
 	Auth       *passwordVerifier
 	APIEnabled bool
+	Registries []RegistryInfo
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -147,7 +148,7 @@ func (a App) status(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, e)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"dogs": dogs, "roots": roots, "queued": queued, "running": running, "failed": failed, "conflicts": conflicts, "catalogue": catalogue, "api_enabled": a.APIEnabled})
+	writeJSON(w, 200, map[string]any{"dogs": dogs, "roots": roots, "queued": queued, "running": running, "failed": failed, "conflicts": conflicts, "catalogue": catalogue, "api_enabled": a.APIEnabled, "public_registries": a.Registries})
 }
 func (a App) dogs(w http.ResponseWriter, r *http.Request) {
 	v, e := searchDogs(r.Context(), a.DB, r.URL.Query().Get("q"))
@@ -236,7 +237,16 @@ func (a App) detail(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, e)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"dog": d, "parents": parents, "children": children, "observations": observations, "source_locations": locations, "root": root})
+	seedID, e := dutchSeed(ctx, a.DB, id)
+	if e != nil {
+		a.fail(w, e)
+		return
+	}
+	seedURL := ""
+	if seedID != "" {
+		seedURL = dutchOrigin + dutchDetails + seedID
+	}
+	writeJSON(w, 200, map[string]any{"dutch_dog_data_url": seedURL, "dog": d, "parents": parents, "children": children, "observations": observations, "source_locations": locations, "root": root})
 }
 func (a App) roots(w http.ResponseWriter, r *http.Request) {
 	rows, e := a.DB.QueryContext(r.Context(), "SELECT "+rootCols+" FROM roots r JOIN dogs d ON d.id=r.dog_id ORDER BY d.name")
@@ -262,11 +272,20 @@ func (a App) roots(w http.ResponseWriter, r *http.Request) {
 }
 func (a App) saveRoot(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Root Root `json:"root"`
-		Ref  Ref  `json:"dog"`
+		Root     Root    `json:"root"`
+		Ref      Ref     `json:"dog"`
+		DutchURL *string `json:"dutch_dog_data_url"`
 	}
 	if !decode(w, r, &in) {
 		return
+	}
+	seedID := ""
+	if in.DutchURL != nil && strings.TrimSpace(*in.DutchURL) != "" {
+		seedID = dutchProfileID(*in.DutchURL, false)
+		if seedID == "" {
+			problem(w, 400, "Enter a Dutch Dog Data profile URL: https://www.dutchdogdata.nl/Home/Details/<id>")
+			return
+		}
 	}
 	if e := validateRoot(in.Root); e != nil {
 		problem(w, 400, e.Error())
@@ -297,6 +316,17 @@ func (a App) saveRoot(w http.ResponseWriter, r *http.Request) {
 	if e != nil {
 		a.fail(w, e)
 		return
+	}
+	if in.DutchURL != nil {
+		if seedID == "" {
+			_, e = tx.ExecContext(ctx, "DELETE FROM registry_seeds WHERE dog_id=$1 AND source=$2", in.Root.DogID, dutchSource)
+		} else {
+			_, e = tx.ExecContext(ctx, "INSERT INTO registry_seeds(dog_id,source,source_id) VALUES($1,$2,$3) ON CONFLICT(dog_id,source) DO UPDATE SET source_id=EXCLUDED.source_id", in.Root.DogID, dutchSource, seedID)
+		}
+		if e != nil {
+			a.fail(w, e)
+			return
+		}
 	}
 	if e = putRoot(ctx, tx, in.Root); e != nil {
 		a.fail(w, e)
@@ -493,6 +523,12 @@ func (a App) importFile(w http.ResponseWriter, r *http.Request) {
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if len(os.Args) == 2 && os.Args[1] == "registry-browser" {
+		if e := serveRegistryBrowser(ctx); e != nil {
+			log.Fatal(e)
+		}
+		return
+	}
 	dsn, e := databaseDSN()
 	if e != nil {
 		log.Fatal(e)
@@ -551,9 +587,13 @@ func main() {
 	if connector.Base != "" {
 		log.Printf("Online source pacing: %s to %s between requests", pacing.Min, pacing.Max)
 	}
-	a := App{DB: db, User: env("APP_USER", "admin"), Auth: auth, APIEnabled: connector.Base != ""}
+	registries, registryInfos, e := configureRegistries(db, pacing, os.Getenv("PUBLIC_REGISTRIES"))
+	if e != nil {
+		log.Fatal(e)
+	}
+	a := App{Registries: registryInfos, DB: db, User: env("APP_USER", "admin"), Auth: auth, APIEnabled: connector.Base != ""}
 	workerDone := make(chan struct{})
-	go func() { defer close(workerDone); Worker{db, connector}.Run(ctx) }()
+	go func() { defer close(workerDone); Worker{DB: db, Connector: connector, Registries: registries}.Run(ctx) }()
 	server := &http.Server{Addr: env("LISTEN_ADDR", ":8080"), Handler: a.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 60 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 60 * time.Second}
 	go func() {
 		log.Printf("Boxer Index listening on %s", server.Addr)

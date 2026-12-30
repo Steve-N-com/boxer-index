@@ -7,7 +7,7 @@ COPY web ./web
 RUN CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o /boxer-index .
 FROM alpine:3.22 AS runtime
 # Apply available Alpine security fixes, including packages from the base image.
-RUN apk upgrade --no-cache && apk add --no-cache ca-certificates
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates chromium
 COPY --from=build /boxer-index /usr/local/bin/boxer-index
 USER 65532:65532
 EXPOSE 8080
