@@ -35,6 +35,7 @@ services:
       DATABASE_URL: postgres://boxer@db:5432/boxer?sslmode=disable
       DATABASE_PASSWORD_FILE: /run/secrets/boxer_db_password
       PUBLIC_REGISTRIES: ${PUBLIC_REGISTRIES:-}
+      PEDIGREE_ONLINE_AUTHORISED: ${PEDIGREE_ONLINE_AUTHORISED:-false}
       DUTCH_BROWSER_ADDR: registry-browser:9230
       SOURCE_API_URL: ${SOURCE_API_URL:-}
       SOURCE_API_MIN_DELAY: ${SOURCE_API_MIN_DELAY:-10s}

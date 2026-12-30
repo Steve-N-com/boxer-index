@@ -1,7 +1,7 @@
 package main
 
-// Chromium is used only for the public Dutch Dog Data search form, because
-// its result table is populated by JavaScript. CDP uses anonymous local pipes
+// Chromium renders approved public registry pages and search forms.
+// CDP uses anonymous local pipes
 // on the host or a dedicated internal Swarm service, with fixed-origin HTTP relay.
 import (
 	"bufio"
@@ -28,7 +28,7 @@ type browserHTTPError struct {
 }
 
 func (e *browserHTTPError) Error() string {
-	return fmt.Sprintf("Dutch Dog Data browser HTTP %d; cooling down", e.status)
+	return fmt.Sprintf("Registry browser HTTP %d; cooling down", e.status)
 }
 
 type cdpMessage struct {
@@ -293,7 +293,7 @@ func (b *dutchBrowser) event(ctx context.Context, msg cdpMessage) error {
 		}
 		_, e := b.send(b.session, "Fetch.failRequest", map[string]string{"requestId": p.RequestID, "errorReason": "BlockedByClient"})
 		if p.ResourceType == "Document" || p.ResourceType == "XHR" || p.ResourceType == "Fetch" {
-			b.blocked = errors.New("Dutch Dog Data search request blocked by origin or robots policy")
+			b.blocked = errors.New("Registry browser request blocked by origin or robots policy")
 		}
 		return e
 	case "Page.frameNavigated":
@@ -340,7 +340,7 @@ func (b *dutchBrowser) evaluate(ctx context.Context, expr string, out any) error
 		return e
 	}
 	if len(reply.Exception) > 0 || len(reply.Result.Value) == 0 {
-		return errors.New("Dutch Dog Data search interface script unavailable")
+		return errors.New("Registry browser interface script unavailable")
 	}
 	return json.Unmarshal(reply.Result.Value, out)
 }
@@ -372,7 +372,7 @@ func (b *dutchBrowser) callFunction(ctx context.Context, fn string, args []any, 
 		return e
 	}
 	if len(reply.Exception) > 0 || len(reply.Result.Value) == 0 {
-		return errors.New("Dutch Dog Data search form script failed")
+		return errors.New("Registry browser form script failed")
 	}
 	return json.Unmarshal(reply.Result.Value, out)
 }
@@ -385,7 +385,7 @@ func (b *dutchBrowser) fulfill(ctx context.Context, id, raw, method string, head
 		return errors.New("browser relay method denied")
 	}
 	if len(body) > 64<<10 || hasBody && body == "" {
-		return errors.New("Dutch Dog Data browser request body missing or too large")
+		return errors.New("Registry browser request body missing or too large")
 	}
 	// Construct the destination from the configured registry origin rather
 	// than treating a browser-supplied URL as a fetch destination.
@@ -411,7 +411,7 @@ func (b *dutchBrowser) fulfill(ctx context.Context, id, raw, method string, head
 	req.Header.Set("User-Agent", registryUA)
 	resp, e := b.client.Do(req)
 	if e != nil {
-		return errors.New("Dutch Dog Data browser relay request failed")
+		return errors.New("Registry browser relay request failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == 401 || resp.StatusCode == 403 || resp.StatusCode == 429 || resp.StatusCode >= 500 {
@@ -419,7 +419,7 @@ func (b *dutchBrowser) fulfill(ctx context.Context, id, raw, method string, head
 	}
 	data, e := io.ReadAll(io.LimitReader(resp.Body, (4<<20)+1))
 	if e != nil || len(data) > 4<<20 {
-		return errors.New("Dutch Dog Data browser relay response too large or unreadable")
+		return errors.New("Registry browser relay response too large or unreadable")
 	}
 	responseHeaders := []map[string]string{}
 	for key, values := range resp.Header {

@@ -100,6 +100,7 @@ func TestPublicRegistryTargetedLookup(t *testing.T) {
 }
 
 func TestPublicRegistryConfig(t *testing.T) {
+	t.Setenv("PEDIGREE_ONLINE_AUTHORISED", "false")
 	settings, infos, e := configureRegistries(nil, sourcePacing{}, "boxeren,boxer-klubben,dutch-dog-data,boxeren")
 	if e != nil || len(settings) != 3 || !infos[0].Enabled || !infos[1].Enabled || !infos[2].Enabled || settings[0].Gate.ID == settings[1].Gate.ID || settings[2].Gate.ID != 4 {
 		t.Fatalf("unexpected config %v %v %v", settings, infos, e)
