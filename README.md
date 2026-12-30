@@ -87,7 +87,6 @@ dbpass=$(openssl rand -hex 32)
 apppass=$(openssl rand -hex 32)
 printf '%s' "$dbpass" | docker secret create boxer_db_password -
 printf '%s' "$apppass" | docker secret create boxer_app_password -
-printf 'postgres://boxer:%s@db:5432/boxer?sslmode=disable' "$dbpass" | docker secret create boxer_database_url -
 # Save apppass securely in your password manager before unsetting.
 printf 'Application admin password: %s\n' "$apppass"
 unset dbpass apppass
@@ -95,6 +94,8 @@ unset dbpass apppass
 export BOXER_IMAGE=ghcr.io/steve-n-com/boxer-index:latest
 docker stack deploy --with-registry-auth -c stack.yml boxer
 ```
+
+The stack connects directly to the bundled `db` service at `postgres://boxer@db:5432/boxer?sslmode=disable`. Both services use the existing `boxer_db_password` secret; the app adds the password to its connection URL internally. No separate database URL secret is needed. When upgrading an existing deployment, keep the current database password and volume, and deploy the updated stack with an image containing this change. The old `boxer_database_url` secret can be removed once no services use it.
 
 Alternatively use Portainer: create the external secrets, label the DB node, paste/upload `stack.yml`, set BOXER_IMAGE to the desired published image tag, and deploy. Open your configured HTTPS hostname and log in as admin.
 
@@ -176,7 +177,8 @@ No automatic bulk scraping of publicly searchable websites is included. Obtain a
 
 | Variable | Description |
 |---|---|
-| DATABASE_URL or DATABASE_URL_FILE | Required PostgreSQL DSN |
+| DATABASE_URL or DATABASE_URL_FILE | Required PostgreSQL DSN (a complete DSN remains supported) |
+| DATABASE_PASSWORD or DATABASE_PASSWORD_FILE | Optional separate password for a PostgreSQL URL containing username and host but no password; used by Swarm |
 | APP_PASSWORD or APP_PASSWORD_FILE | Required, minimum 12 characters |
 | APP_USER | admin by default |
 | LISTEN_ADDR | :8080 by default |
