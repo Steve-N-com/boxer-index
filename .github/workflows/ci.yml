@@ -64,4 +64,4 @@ jobs:
           docker run --rm --network boxer-ci-registry-browser \
             -e DUTCH_BROWSER_ADDR=boxer-ci-browser:9230 -e TEST_CHROMIUM=1 \
             -v "$RUNNER_TEMP/boxer-browser-test:/test:ro" \
-            --entrypoint /test boxer-index:test -test.run '^Test(Dutch|PedigreeOnline)BrowserRenderedSearch$' -test.v
+            --entrypoint /test boxer-index:test -test.run '^Test(Dutch|PedigreeOnline|ChiensDeFrance|CentraleCanine)BrowserRenderedSearch$' -test.v

@@ -254,7 +254,7 @@ func (s *PublicRegistry) poLookup(ctx context.Context,d Dog,ids map[string]map[s
 	if len(candidates)==0{
 		for _,q:=range poQueries(d){
 			var doc *html.Node
-			e=s.browserAction(ctx,func(c context.Context)error{return b.poNavigate(c,pedigreeOnlineDirectory)})
+			e=s.browserAction(ctx,func(c context.Context)error{return b.navigateRegistryPage(c,pedigreeOnlineDirectory)})
 			if e!=nil{return nil,e}
 			missingRegistration:=false
 			e=s.browserAction(ctx,func(c context.Context)error{
