@@ -493,10 +493,13 @@ func (a App) importFile(w http.ResponseWriter, r *http.Request) {
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	dsn := secret("DATABASE_URL")
+	dsn, e := databaseDSN()
+	if e != nil {
+		log.Fatal(e)
+	}
 	pass := secret("APP_PASSWORD")
-	if dsn == "" || len(pass) < 12 {
-		log.Fatal("DATABASE_URL and APP_PASSWORD (at least 12 characters) or corresponding _FILE secrets are required")
+	if len(pass) < 12 {
+		log.Fatal("APP_PASSWORD (at least 12 characters) or APP_PASSWORD_FILE is required")
 	}
 	auth, e := newPasswordVerifier(pass)
 	if e != nil {
