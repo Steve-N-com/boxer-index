@@ -62,7 +62,7 @@ func (s *PublicRegistry) cdfSearch(ctx context.Context,d Dog)(map[string]bool,er
 	var doc *html.Node
 	e=s.browserAction(ctx,func(c context.Context)error{
 		var err error
-		doc,err=b.cdfSubmit(c,name)
+		doc,err=b.cdfSubmit(c,name,d)
 		return err
 	})
 	if e!=nil{return nil,e}
@@ -71,7 +71,7 @@ func (s *PublicRegistry) cdfSearch(ctx context.Context,d Dog)(map[string]bool,er
 
 // Use only an explicitly named dog-name control in the actual public form.
 // No guessed API, registration endpoint or wildcard breed crawl.
-func (b *dutchBrowser) cdfSubmit(ctx context.Context,name string)(*html.Node,error){
+func (b *dutchBrowser) cdfSubmit(ctx context.Context,name string,d Dog)(*html.Node,error){
 	before:=b.navigation
 	var ok bool
 	fn:=`function(value){
@@ -88,12 +88,24 @@ func (b *dutchBrowser) cdfSubmit(ctx context.Context,name string)(*html.Node,err
 	}`
 	if e:=b.callFunction(ctx,fn,[]any{name},&ok);e!=nil{return nil,e}
 	if !ok{return nil,errors.New("Chiens de France public name search control not recognised; provide profile URL")}
+	var doc *html.Node
+	var parseErr error
 	e:=b.wait(ctx,func()(bool,error){
-		var ready bool
-		e:=b.evaluate(ctx,`document.readyState==="complete" && location.pathname.startsWith("/chiens")`,&ready)
-		if transientCDPContext(e){return false,nil}
-		return ready&&b.navigation>before,e
+		// Read the new result markup in the same evaluation as the ready
+		// check. A frame event can arrive while a command is evaluating
+		// the old search form, so do not accept it on navigation alone.
+		var markup string
+		err:=b.evaluate(ctx,`document.readyState==="complete" && location.pathname.startsWith("/chiens") ? document.documentElement.outerHTML : ""`,&markup)
+		if transientCDPContext(err){return false,nil}
+		if err!=nil{return false,err}
+		if b.navigation<=before||markup==""{return false,nil}
+		if len(markup)>2<<20{return false,errors.New("Chiens de France results too large")}
+		doc,err=html.Parse(strings.NewReader(markup))
+		if err!=nil{return false,err}
+		_,parseErr=cdfSearchCandidates(doc,d)
+		return parseErr==nil,nil
 	})
+	if e!=nil&&parseErr!=nil{return nil,parseErr}
 	if e!=nil{return nil,e}
-	return b.renderedRegistryMarkup(ctx)
+	return doc,nil
 }

@@ -58,7 +58,7 @@ func TestChiensDeFranceLookup(t *testing.T){
 	server:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
 		paths=append(paths,r.URL.Path)
 		if r.URL.Path=="/robots.txt"{w.Header().Set("Content-Type","text/plain");fmt.Fprint(w,"User-agent: *\n");return}
-		if r.URL.Path=="/chien/1"{w.Header().Set("Content-Type","text/html");fmt.Fprint(w,cdfFixture);return}
+		if r.URL.Path=="/chien/1"{w.Header().Set("Content-Type","text/html; charset=utf-8");fmt.Fprint(w,cdfFixture);return}
 		http.NotFound(w,r)
 	}))
 	defer server.Close()
@@ -76,14 +76,15 @@ func TestChiensDeFranceAndLOFSelectConfig(t *testing.T){
 	t.Setenv("CHIENS_DE_FRANCE_AUTHORISED","true")
 	registries,info,e:=configureRegistries(nil,sourcePacing{},cdfSource)
 	if e!=nil||len(registries)!=1||registries[0].Gate.ID!=6||!info[9].Enabled{t.Fatalf("config %+v %+v %v",registries,info,e)}
-	if _,_,e=configureRegistries(nil,sourcePacing{},"centrale-canine");e==nil{t.Fatal("unverified LOF Select adapter enabled")}
+	t.Setenv("CENTRALE_CANINE_AUTHORISED","false")
+	if _,_,e=configureRegistries(nil,sourcePacing{},"centrale-canine");e==nil{t.Fatal("LOF Select enabled without permission")}
 	if info[10].ID!="centrale-canine"||info[10].Enabled{t.Fatal("missing LOF Select directory entry")}
 }
 func TestChiensDeFranceBrowserRenderedSearch(t *testing.T){
 	if os.Getenv("TEST_CHROMIUM")!="1"{t.Skip("requires isolated Chromium")}
 	server:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
 		if r.URL.Path=="/robots.txt"{w.Header().Set("Content-Type","text/plain");fmt.Fprint(w,"User-agent: *\n");return}
-		w.Header().Set("Content-Type","text/html")
+		w.Header().Set("Content-Type","text/html; charset=utf-8")
 		switch r.URL.Path{
 		case "/chiens":
 			if r.URL.Query().Get("name")=="Example Boxer"{fmt.Fprint(w,cdfSearchFixture);return}
