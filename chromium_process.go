@@ -153,9 +153,7 @@ func (p *chromiumProcess) startupError(e error) error {
 	case <-p.done:
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		if msg := p.stderr.String(); msg != "" {
-			return fmt.Errorf("Chromium exited during startup: %s: %s", safeLogError(p.err), chromiumDiagnostic(msg))
-		}
+		return fmt.Errorf("Chromium exited during startup: %s: %s", safeLogError(p.err), chromiumDiagnostic(p.stderr.String()))
 	default:
 	}
 	return fmt.Errorf("Chromium startup: %w", e)
@@ -223,6 +221,10 @@ func serveBrowserConnection(ctx context.Context, conn net.Conn) {
 	select {
 	case result:=<-finished:
 		l.Debug("browser relay closed","direction",result.direction,"bytes",result.bytes)
+		if result.direction=="chromium-to-app" && result.err==nil {
+			reason="Chromium output pipe closed"
+			l.Warn("Chromium output pipe closed before session ended")
+		}
 		if result.err!=nil && !errors.Is(result.err,net.ErrClosed) && !errors.Is(result.err,os.ErrClosed){
 			l.Warn("browser relay error","direction",result.direction,"error",safeLogError(result.err))
 			reason="relay error"
@@ -242,7 +244,7 @@ func serveBrowserConnection(ctx context.Context, conn net.Conn) {
 	}
 	// A pipe EOF can win the select just before the process-exit event.
 	// Report unexpected exit if it is already observable before cancellation.
-	if reason=="client disconnected" {
+	if reason=="client disconnected" || reason=="Chromium output pipe closed" {
 		select {
 		case <-p.done:
 			p.mu.Lock()

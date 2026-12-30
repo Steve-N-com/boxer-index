@@ -57,6 +57,8 @@ func logger(ctx context.Context) *slog.Logger {
 // rather than dumping remote error details, SQL values or connection strings.
 var logURL = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s"'<>]+`)
 var logQuoted = regexp.MustCompile(`"[^"\r\n]*"|'[^'\r\n]*'`)
+var logHeader = regexp.MustCompile(`(?i)\b(?:authorization|proxy-authorization|cookie|set-cookie)\s*[:=]\s*.*$`)
+var logBearer = regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/-]+=*`)
 var logSecret = regexp.MustCompile(`(?i)\b(password|passwd|token|authorization|cookie|secret|api[_-]?key)\s*[:=]\s*[^\s,;]+`)
 
 func safeLogError(err error) string {
@@ -77,6 +79,8 @@ func safeLogError(err error) string {
 	var path *os.PathError
 	if errors.As(err,&path){return path.Op+": "+safeLogError(path.Err)}
 	msg:=strings.Join(strings.Fields(err.Error())," ")
+	msg=logHeader.ReplaceAllString(msg,"[redacted-header]")
+	msg=logBearer.ReplaceAllString(msg,"[redacted-credential]")
 	msg=logURL.ReplaceAllString(msg,"[redacted-url]")
 	msg=logQuoted.ReplaceAllString(msg,"[redacted-value]")
 	msg=logSecret.ReplaceAllString(msg,"[redacted-secret]")

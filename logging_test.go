@@ -30,6 +30,7 @@ func TestLogErrorRedaction(t *testing.T) {
 	for _,test:=range []struct{err error;hidden,visible string}{
 		{&url.Error{Op:"Get",URL:"https://admin:topsecret@example.invalid/dog-name?token=private",Err:errors.New("network unavailable")},"topsecret","network unavailable"},
 		{errors.New("request failed https://example.invalid/private-dog?value=hidden"),"private-dog","request failed"},
+		{errors.New("relay Authorization: Bearer private-token"),"private-token","redacted-header"},
 		{errors.New("postgres password='secret with spaces'"),"secret with spaces","redacted"},
 		{&pq.Error{Code:"23505",Message:"duplicate private-registration",Detail:"private-registration"},"private-registration","unique_violation"},
 		{fmt.Errorf("browser search failed: %w",&cdpCommandError{method:"Runtime.callFunctionOn",message:"failed for confidential dog"}),"confidential dog","command rejected"},
