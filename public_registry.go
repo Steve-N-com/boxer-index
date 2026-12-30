@@ -34,7 +34,7 @@ type RegistryInfo struct {
 var registryDirectory = []RegistryInfo{
 	{ID: "boxeren", Name: "Boxeren.dk", URL: "https://database.boxeren.dk/search.php", Capability: "Name search, ancestors and offspring"},
 	{ID: "boxer-klubben", Name: "Boxer-klubben (Denmark)", URL: "https://www.boxer-klubben.dk/boxer/avlsdatabase/default.asp", Capability: "Registration lookup and ancestors"},
-	{ID: "dutch-dog-data", Name: "Dutch Dog Data", URL: "https://www.dutchdogdata.nl/home", Capability: "Profile URL, linked ancestors and listed offspring"},
+	{ID: "dutch-dog-data", Name: "Dutch Dog Data", URL: "https://www.dutchdogdata.nl/home", Capability: "Name and registration search, linked ancestors and listed offspring"},
 	{ID: "breed-archive", Name: "The Breed Archive", URL: "https://boxer.breedarchive.com/home/index", Capability: "Not enabled: terms prohibit bots"},
 	{ID: "pedigree-database", Name: "Pedigree Database", URL: "https://www.pedigreedatabase.com/boxer/search.html", Capability: "Not enabled: written permission required"},
 	{ID: "pedigree-online", Name: "Pedigree Online", URL: "https://dogs.pedigreeonline.com/breeds/boxer", Capability: "Not implemented: permission and interface unverified"},
@@ -44,13 +44,14 @@ var registryDirectory = []RegistryInfo{
 }
 
 type PublicRegistry struct {
-	Info        RegistryInfo
-	Origin      string
-	Client      *http.Client
-	Gate        *sourceGate
-	robots      *robotstxt.RobotsData
-	robotsUntil time.Time
-	crawlDelay  time.Duration
+	Info            RegistryInfo
+	Origin          string
+	Client          *http.Client
+	Gate            *sourceGate
+	robots          *robotstxt.RobotsData
+	robotsUntil     time.Time
+	crawlDelay      time.Duration
+	dutchSearchPage func(context.Context, string) (*html.Node, error)
 }
 
 func configureRegistries(db *sql.DB, pacing sourcePacing, value string) ([]*PublicRegistry, []RegistryInfo, error) {
@@ -84,20 +85,29 @@ func configureRegistries(db *sql.DB, pacing sourcePacing, value string) ([]*Publ
 // Robots rules are checked before every page (cached for at most 24 hours).
 // A missing robots.txt is acceptable; unreadable or denied robots.txt is not.
 func (s *PublicRegistry) get(ctx context.Context, path string, q url.Values) (*html.Node, error) {
-	if time.Now().After(s.robotsUntil) {
-		if _, err := s.request(ctx, "/robots.txt", nil, true); err != nil {
-			return nil, err
-		}
+	if err := s.ensureRobots(ctx); err != nil {
+		return nil, err
 	}
 	u, err := url.Parse(s.Origin + path)
 	if err != nil {
 		return nil, err
 	}
 	u.RawQuery = q.Encode()
-	if s.robots != nil && !s.robots.FindGroup(registryAgent).Test(u.RequestURI()) {
+	if !s.robotsAllows(u.RequestURI()) {
 		return nil, errors.New("robots.txt disallows lookup")
 	}
 	return s.request(ctx, path, q, false)
+}
+
+func (s *PublicRegistry) ensureRobots(ctx context.Context) error {
+	if time.Now().After(s.robotsUntil) {
+		_, err := s.request(ctx, "/robots.txt", nil, true)
+		return err
+	}
+	return nil
+}
+func (s *PublicRegistry) robotsAllows(path string) bool {
+	return s.robots == nil || s.robots.FindGroup(registryAgent).Test(path)
 }
 
 func (s *PublicRegistry) request(ctx context.Context, path string, q url.Values, robots bool) (doc *html.Node, err error) {

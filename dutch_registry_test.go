@@ -92,6 +92,7 @@ func TestDutchWorkerIntegration(t *testing.T) {
 	}))
 	defer server.Close()
 	registry := &PublicRegistry{Info: registryDirectory[2], Origin: server.URL, Client: newConnector("", "").Client, Gate: &sourceGate{DB: db, ID: 4, Pacing: sourcePacing{time.Millisecond, time.Millisecond}}}
+	registry.dutchSearchPage = func(context.Context, string) (*html.Node, error) { return dutchSearchFixture("", 0), nil }
 	w := Worker{DB: db, Registries: []*PublicRegistry{registry}}
 	must := func(err error) {
 		t.Helper()

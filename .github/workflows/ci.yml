@@ -34,5 +34,12 @@ jobs:
           check-latest: true
       - run: go vet ./...
       - run: go test -race -v ./...
+      - name: Test JavaScript-rendered registry search
+        run: |
+          if command -v chromium-browser >/dev/null || command -v chromium >/dev/null || command -v google-chrome >/dev/null; then
+            TEST_CHROMIUM=1 go test -run '^TestDutchBrowserRenderedSearch$' -v ./...
+          else
+            echo "::warning::Chromium not installed; rendered search smoke test skipped"
+          fi
       - run: node --check web/app.js
       - run: docker build --pull -t boxer-index:test .

@@ -100,7 +100,13 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		if j.Direction == "down" && depthAllowed(j.Depth, r.OffspringLimit) {
 			publicChildren[registry.Info.ID] = map[string][]Sourced{}
 		}
-		sourceCtx, cancel := context.WithTimeout(ctx, 75*time.Second)
+		budget := 75 * time.Second
+		// The Dutch registry loads a JavaScript page and may need a second
+		// paced search before fetching the matching detail page.
+		if registry.Info.ID == dutchSource {
+			budget = 100 * time.Second
+		}
+		sourceCtx, cancel := context.WithTimeout(ctx, budget)
 		found, err := registry.lookup(sourceCtx, d, ids, publicChildren[registry.Info.ID])
 		cancel()
 		all = append(all, found...)
@@ -345,7 +351,7 @@ func (w Worker) Run(ctx context.Context) {
 			}
 			continue
 		}
-		c, cancel := context.WithTimeout(ctx, 4*time.Minute)
+		c, cancel := context.WithTimeout(ctx, 4*time.Minute+30*time.Second)
 		e = w.process(c, j)
 		cancel()
 		if e != nil {

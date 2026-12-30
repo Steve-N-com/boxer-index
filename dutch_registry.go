@@ -175,11 +175,16 @@ func (s *PublicRegistry) dutchLookup(ctx context.Context, d Dog, ids map[string]
 			candidates[seed] = true
 		}
 	}
+	var searchResults map[string]Ref
 	if len(candidates) == 0 {
-		if len(ids[dutchSource]) > 0 {
-			return nil, errors.New("Dutch Dog Data detail URL needed to continue from this offspring listing")
+		var err error
+		searchResults, err = s.dutchSearch(ctx, d)
+		if err != nil {
+			return nil, err
 		}
-		return nil, nil
+		for id := range searchResults {
+			candidates[id] = true
+		}
 	}
 	if len(candidates) > 2 {
 		return nil, errors.New("multiple Dutch Dog Data profile IDs; review identity")
@@ -196,6 +201,11 @@ func (s *PublicRegistry) dutchLookup(ctx context.Context, d Dog, ids map[string]
 		r, offspring, err := dutchProfile(doc, id, s.Origin, children != nil)
 		if err != nil {
 			return found, err
+		}
+		if expected, ok := searchResults[id]; ok {
+			if err := verifyDutchSearchResult(expected, r); err != nil {
+				return found, err
+			}
 		}
 		if id == seed && !ids[dutchSource][id] {
 			// User-selected link is only an identity anchor after verifying the record.
