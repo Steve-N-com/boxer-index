@@ -51,7 +51,7 @@ var errConflict = errors.New("identity conflict")
 
 func conflict(ctx context.Context, q querier, id int64, source, sid, reason string, payload any) error {
 	logger(ctx).Warn("identity or relationship conflict", "affected_dog_id",id,"reason",reason)
-	_, e := q.ExecContext(ctx, `INSERT INTO conflicts(dog_id,source,source_id,reason,payload) VALUES(NULLIF($1,0),$2,$3,$4,$5) ON CONFLICT(source,source_id,reason) DO UPDATE SET payload=EXCLUDED.payload,resolved=false`, id, source, sid, reason, string(jsonBytes(payload)))
+	_, e := q.ExecContext(ctx, `INSERT INTO conflicts(dog_id,source,source_id,reason,payload) VALUES(NULLIF($1,0),$2,$3,$4,$5) ON CONFLICT(dog_id,source,source_id,reason) DO UPDATE SET payload=EXCLUDED.payload,resolved=CASE WHEN conflicts.payload=EXCLUDED.payload THEN conflicts.resolved ELSE false END,resolution=CASE WHEN conflicts.payload=EXCLUDED.payload THEN conflicts.resolution ELSE '' END,resolved_at=CASE WHEN conflicts.payload=EXCLUDED.payload THEN conflicts.resolved_at ELSE NULL END`, id, source, sid, reason, string(jsonBytes(payload)))
 	return e
 }
 func idsFor(ctx context.Context, q querier, query string, args ...any) ([]int64, error) {
@@ -172,6 +172,9 @@ func storeRecord(ctx context.Context, tx *sql.Tx, source string, rec Record, pre
 	if e != nil {
 		return 0, e
 	}
+	d,e:=dogByID(ctx,tx,id)
+	if e!=nil{return 0,e}
+	if e=recordValueConflicts(ctx,tx,d,source,rec,"name","colour");e!=nil{return 0,e}
 	if _, e = tx.ExecContext(ctx, `UPDATE dogs SET colour=CASE WHEN colour='' THEN $2 ELSE colour END WHERE id=$1`, id, rec.Colour); e != nil {
 		return 0, e
 	}
@@ -201,6 +204,9 @@ func setParent(ctx context.Context, tx *sql.Tx, child, parent int64, role, sourc
 		reason = "invalid parent relationship"
 	}
 	if old != nil && *old != parent {
+		reviewed,err:=rejectedParentID(ctx,tx,child,*old,parent,role)
+		if err!=nil{return err}
+		if reviewed{return errConflict}
 		reason = "conflicting " + role
 	}
 	if role == "sire" && parentDog.Sex == "F" || role == "dam" && parentDog.Sex == "M" {
@@ -257,6 +263,9 @@ func addParent(ctx context.Context, tx *sql.Tx, child int64, ref *Ref, role, sou
 		if normalize(p.Name) == normalize(r.Name) && compatible(p, r) {
 			preferred = p.ID
 		} else {
+			reviewed,err:=rejectedParentReport(ctx,tx,child,*old,role,source,r)
+			if err!=nil{return 0,err}
+			if reviewed{return 0,nil}
 			if e = conflict(ctx, tx, child, source, sid, "conflicting "+role, r); e != nil {
 				return 0, e
 			}

@@ -89,3 +89,17 @@ CREATE TABLE IF NOT EXISTS registry_seeds (
  source_id text NOT NULL,
  PRIMARY KEY(dog_id,source)
 );
+
+-- Decisions are audited, and an unchanged rejected report need not be reviewed
+-- again on every scheduled refresh.
+ALTER TABLE conflicts ADD COLUMN IF NOT EXISTS resolution text NOT NULL DEFAULT '';
+ALTER TABLE conflicts ADD COLUMN IF NOT EXISTS resolved_at timestamptz;
+ALTER TABLE conflicts DROP CONSTRAINT IF EXISTS conflicts_source_source_id_reason_key;
+CREATE UNIQUE INDEX IF NOT EXISTS conflicts_dog_source_reason ON conflicts(dog_id,source,source_id,reason) NULLS NOT DISTINCT;
+CREATE TABLE IF NOT EXISTS conflict_value_decisions (
+ dog_id bigint NOT NULL REFERENCES dogs,
+ field text NOT NULL,
+ accepted text NOT NULL,
+ rejected text NOT NULL,
+ PRIMARY KEY(dog_id,field,accepted,rejected)
+);
