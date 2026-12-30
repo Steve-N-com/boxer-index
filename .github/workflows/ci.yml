@@ -35,6 +35,7 @@ jobs:
       - run: go vet ./...
       - run: go test -race -v ./...
       - run: node --check web/app.js
+      - run: node --test tests/pagination.test.cjs
       - name: Validate deployment configuration
         run: |
           docker stack config --compose-file stack.yml >/dev/null

@@ -285,22 +285,6 @@ func addParent(ctx context.Context, tx *sql.Tx, child int64, ref *Ref, role, sou
 	}
 	return id, e
 }
-func searchDogs(ctx context.Context, q querier, term string) ([]Dog, error) {
-	rows, e := q.QueryContext(ctx, `SELECT `+dogCols+` FROM dogs d WHERE $1='' OR norm LIKE '%'||$1||'%' OR EXISTS(SELECT 1 FROM registrations r WHERE r.dog_id=d.id AND r.number LIKE '%'||$1||'%') ORDER BY name,id LIMIT 200`, normalize(term))
-	if e != nil {
-		return nil, e
-	}
-	defer rows.Close()
-	result := []Dog{}
-	for rows.Next() {
-		d, e := scanDog(rows)
-		if e != nil {
-			return nil, e
-		}
-		result = append(result, d)
-	}
-	return result, rows.Err()
-}
 func validateRoot(r Root) error {
 	if r.AncestorLimit < 0 || r.AncestorLimit > 100 || r.OffspringLimit < 0 || r.OffspringLimit > 100 {
 		return errors.New("generation limit must be 0–100")

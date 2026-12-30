@@ -103,3 +103,6 @@ CREATE TABLE IF NOT EXISTS conflict_value_decisions (
  rejected text NOT NULL,
  PRIMARY KEY(dog_id,field,accepted,rejected)
 );
+
+-- Stable ordering for paginated dog listings.
+CREATE INDEX IF NOT EXISTS dogs_name_id ON dogs(name,id);
