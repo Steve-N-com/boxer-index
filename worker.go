@@ -125,13 +125,22 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		if e != nil {
 			return e
 		}
+		if e = saveSourceLocations(ctx, tx, d.ID, s, "record"); e != nil {
+			return e
+		}
 		if isUp && depthAllowed(j.Depth, current.AncestorLimit) {
 			for _, p := range []struct {
 				ref  *Ref
 				role string
 			}{{s.Record.Sire, "sire"}, {s.Record.Dam, "dam"}} {
-				if _, e = addParent(ctx, tx, d.ID, p.ref, p.role, s.Source, s.Record.ID); e != nil {
-					return e
+				parent, err := addParent(ctx, tx, d.ID, p.ref, p.role, s.Source, s.Record.ID)
+				if err != nil {
+					return err
+				}
+				if parent != 0 {
+					if e = saveSourceLocations(ctx, tx, parent, s, p.role); e != nil {
+						return e
+					}
 				}
 			}
 		}
@@ -223,11 +232,17 @@ func (w Worker) process(ctx context.Context, j Job) error {
 			if e != nil {
 				return e
 			}
+			if e = saveSourceLocations(ctx, tx, child, s, "record"); e != nil {
+				return e
+			}
 			e = setParent(ctx, tx, child, d.ID, role, s.Source, s.Record.ID, s.Record)
 			if errors.Is(e, errConflict) {
 				continue
 			}
 			if e != nil {
+				return e
+			}
+			if e = saveSourceLocations(ctx, tx, d.ID, s, role); e != nil {
 				return e
 			}
 		}

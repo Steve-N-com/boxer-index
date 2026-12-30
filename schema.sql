@@ -50,3 +50,20 @@ CREATE TABLE IF NOT EXISTS jobs (
  UNIQUE(root_id,run,dog_id,direction)
 );
 CREATE INDEX IF NOT EXISTS jobs_ready ON jobs(state,available_at);
+
+-- Preserve source locations independently of the latest observation payload.
+ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS filenames text[] NOT NULL DEFAULT '{}';
+CREATE TABLE IF NOT EXISTS source_locations (
+ dog_id bigint NOT NULL REFERENCES dogs,
+ source text NOT NULL, source_id text NOT NULL,
+ kind text NOT NULL CHECK(kind IN ('file','url','lookup')),
+ relation text NOT NULL CHECK(relation IN ('record','sire','dam')),
+ location text NOT NULL,
+ PRIMARY KEY(dog_id,source,source_id,kind,relation,location)
+);
+-- Earlier versions already retained explicit URLs in observation payloads.
+-- The API additionally validates URLs before returning them as clickable links.
+INSERT INTO source_locations(dog_id,source,source_id,kind,relation,location)
+ SELECT dog_id,source,source_id,'url','record',payload->>'url' FROM observations
+ WHERE jsonb_typeof(payload->'url')='string' AND payload->>'url' ~* '^https?://' AND octet_length(payload->>'url')<=1000
+ ON CONFLICT DO NOTHING;

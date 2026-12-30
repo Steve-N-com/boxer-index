@@ -41,8 +41,8 @@ func TestIdentity(t *testing.T) {
 }
 func TestCandidates(t *testing.T) {
 	d := Dog{Name: "Milo"}
-	a := Sourced{"a", Record{Ref: Ref{ID: "1", Name: "Milo", DOB: "2020-01-01"}}}
-	b := Sourced{"b", Record{Ref: Ref{ID: "2", Name: "MILO", DOB: "2020-01-01"}}}
+	a := Sourced{Source: "a", Record: Record{Ref: Ref{ID: "1", Name: "Milo", DOB: "2020-01-01"}}}
+	b := Sourced{Source: "b", Record: Record{Ref: Ref{ID: "2", Name: "MILO", DOB: "2020-01-01"}}}
 	if selected, bad := exactCandidates(d, []Sourced{a, b}, nil); bad || len(selected) != 2 {
 		t.Fatal("matching corroborated candidates should resolve")
 	}
@@ -80,9 +80,12 @@ func TestAPIConnector(t *testing.T) {
 		_ = json.NewEncoder(w).Encode([]Record{{Ref: Ref{ID: "child", Name: "Juniper"}}})
 	}))
 	defer server.Close()
-	data, e := newConnector(server.URL, "test").fetch(context.Background(), Dog{Name: "Milo"}, true)
+	data, e := newConnector(server.URL+"?private_token=secret", "test").fetch(context.Background(), Dog{Name: "Milo"}, true)
 	if e != nil || len(data) != 1 || data[0].Record.ID != "child" {
 		t.Fatalf("fetch %v %v", data, e)
+	}
+	if got := data[0].LookupURL; got != server.URL+"/offspring?dob=&name=Milo" {
+		t.Fatalf("unexpected public lookup URL: %s", got)
 	}
 }
 func TestHTTPAuthAndCSRF(t *testing.T) {
@@ -173,13 +176,16 @@ func TestSelectiveIndexingIntegration(t *testing.T) {
 	must(e)
 	var records []Record
 	must(json.Unmarshal(raw, &records))
-	must(catalogueImport(ctx, tx, "demo", records))
+	records[0].URL = "https://example.invalid/dogs/milo"
+	must(catalogueImport(ctx, tx, "demo", "demo.json", records))
+	must(catalogueImport(ctx, tx, "demo", "another-export.json", records))
+	must(catalogueImport(ctx, tx, "demo", "demo.json", records))
 	f, e := os.Open("examples/second-source.csv")
 	must(e)
 	defer f.Close()
 	second, e := parseCSV(f)
 	must(e)
-	must(catalogueImport(ctx, tx, "second", second))
+	must(catalogueImport(ctx, tx, "second", "second-source.csv", second))
 	id, e := resolve(ctx, tx, "", records[0].Ref, 0)
 	must(e)
 	root := Root{DogID: id, Ancestors: true, AncestorLimit: 1, OffspringLimit: 1, Enabled: true, RefreshHours: 168}
@@ -218,6 +224,22 @@ func TestSelectiveIndexingIntegration(t *testing.T) {
 	if d.SireID == nil || d.DamID == nil {
 		t.Fatal("parents not linked")
 	}
+	locations, e := dogSourceLocations(ctx, db, id)
+	must(e)
+	for _, expected := range []SourceLocation{
+		{Source: "demo", SourceID: "demo-1", Kind: "file", Relation: "record", Location: "demo.json"},
+		{Source: "demo", SourceID: "demo-1", Kind: "file", Relation: "record", Location: "another-export.json"},
+		{Source: "demo", SourceID: "demo-1", Kind: "url", Relation: "record", Location: records[0].URL},
+	} {
+		if !containsLocation(locations, expected) {
+			t.Fatalf("missing root location %+v in %+v", expected, locations)
+		}
+	}
+	parentLocations, e := dogSourceLocations(ctx, db, *d.SireID)
+	must(e)
+	if !containsLocation(parentLocations, SourceLocation{Source: "demo", SourceID: "demo-1", Kind: "url", Relation: "sire", Location: records[0].URL}) {
+		t.Fatalf("missing parent reference evidence: %+v", parentLocations)
+	}
 	tx, e = db.BeginTx(ctx, nil)
 	must(e)
 	root.AncestorLimit = 0
@@ -232,6 +254,13 @@ func TestSelectiveIndexingIntegration(t *testing.T) {
 	must(tx.Commit())
 	drain()
 	count(5)
+	var childID int64
+	must(db.QueryRow("SELECT id FROM dogs WHERE norm=$1", normalize(records[4].Name)).Scan(&childID))
+	childLocations, e := dogSourceLocations(ctx, db, childID)
+	must(e)
+	if !containsLocation(childLocations, SourceLocation{Source: "demo", SourceID: "demo-5", Kind: "file", Relation: "record", Location: "demo.json"}) {
+		t.Fatalf("missing offspring provenance: %+v", childLocations)
+	}
 	tx, e = db.BeginTx(ctx, nil)
 	must(e)
 	root.OffspringAncestors = true

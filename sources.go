@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/lib/pq"
 	"io"
 	"net/http"
 	"net/url"
@@ -15,8 +16,10 @@ import (
 )
 
 type Sourced struct {
-	Source string
-	Record Record
+	Source    string
+	Record    Record
+	Filenames []string
+	LookupURL string
 }
 type Connector struct {
 	Base, Token string
@@ -47,6 +50,16 @@ func (c Connector) fetch(ctx context.Context, d Dog, offspring bool) ([]Sourced,
 		q.Set("registration", d.Registrations[0].Registration)
 	}
 	u.RawQuery = q.Encode()
+	// Never persist arbitrary configured query parameters or bearer credentials.
+	// Use only the actual endpoint and the dog-specific lookup parameters.
+	lookup := *u
+	lookup.Fragment = ""
+	lookupQuery := url.Values{"name": {d.Name}, "dob": {d.DOB}}
+	if len(d.Registrations) > 0 {
+		lookupQuery.Set("registry", d.Registrations[0].Registry)
+		lookupQuery.Set("registration", d.Registrations[0].Registration)
+	}
+	lookup.RawQuery = lookupQuery.Encode()
 	req, e := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 	if e != nil {
 		return nil, e
@@ -82,16 +95,24 @@ func (c Connector) fetch(ctx context.Context, d Dog, offspring bool) ([]Sourced,
 		if e = validateRecord(r); e != nil {
 			return nil, fmt.Errorf("API record: %w", e)
 		}
-		result = append(result, Sourced{"api", r})
+		result = append(result, Sourced{Source: "api", Record: r, LookupURL: lookup.String()})
 	}
 	return result, nil
 }
 func newConnector(base, token string) Connector {
 	return Connector{base, token, &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
-func catalogueImport(ctx context.Context, tx *sql.Tx, source string, records []Record) error {
+func catalogueImport(ctx context.Context, tx *sql.Tx, source, filename string, records []Record) error {
 	if e := sourceName(source); e != nil {
 		return e
+	}
+	filename, e := sourceFilename(filename)
+	if e != nil {
+		return e
+	}
+	files := []string{}
+	if filename != "" {
+		files = append(files, filename)
 	}
 	if len(records) == 0 || len(records) > 50000 {
 		return errors.New("import requires 1–50000 records")
@@ -100,7 +121,7 @@ func catalogueImport(ctx context.Context, tx *sql.Tx, source string, records []R
 		if e := validateRecord(r); e != nil {
 			return fmt.Errorf("row %d: %w", i+1, e)
 		}
-		_, e := tx.ExecContext(ctx, `INSERT INTO catalogue(source,source_id,norm,regkey,sire_key,dam_key,payload) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(source,source_id) DO UPDATE SET norm=EXCLUDED.norm,regkey=EXCLUDED.regkey,sire_key=EXCLUDED.sire_key,dam_key=EXCLUDED.dam_key,payload=EXCLUDED.payload`, source, r.ID, normalize(r.Name), registrationKey(r.Ref), refKey(r.Sire), refKey(r.Dam), string(jsonBytes(r)))
+		_, e := tx.ExecContext(ctx, `INSERT INTO catalogue(source,source_id,norm,regkey,sire_key,dam_key,payload,filenames) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(source,source_id) DO UPDATE SET norm=EXCLUDED.norm,regkey=EXCLUDED.regkey,sire_key=EXCLUDED.sire_key,dam_key=EXCLUDED.dam_key,payload=EXCLUDED.payload,filenames=ARRAY(SELECT DISTINCT unnest(catalogue.filenames || EXCLUDED.filenames) ORDER BY 1)`, source, r.ID, normalize(r.Name), registrationKey(r.Ref), refKey(r.Sire), refKey(r.Dam), string(jsonBytes(r)), pq.Array(files))
 		if e != nil {
 			return e
 		}
@@ -190,7 +211,7 @@ func catalogueFind(ctx context.Context, db *sql.DB, d Dog, offspring bool) ([]So
 			}
 		}
 	}
-	rows, e := db.QueryContext(ctx, "SELECT source,payload FROM catalogue c WHERE "+strings.Join(parts, " OR ")+" ORDER BY source,source_id LIMIT 10001", args...)
+	rows, e := db.QueryContext(ctx, "SELECT source,payload,filenames FROM catalogue c WHERE "+strings.Join(parts, " OR ")+" ORDER BY source,source_id LIMIT 10001", args...)
 	if e != nil {
 		return nil, e
 	}
@@ -199,7 +220,7 @@ func catalogueFind(ctx context.Context, db *sql.DB, d Dog, offspring bool) ([]So
 	for rows.Next() {
 		var s Sourced
 		var raw []byte
-		if e = rows.Scan(&s.Source, &raw); e != nil {
+		if e = rows.Scan(&s.Source, &raw, pq.Array(&s.Filenames)); e != nil {
 			return nil, e
 		}
 		if e = json.Unmarshal(raw, &s.Record); e != nil {

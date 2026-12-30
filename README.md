@@ -133,6 +133,14 @@ Each record needs a stable source-specific ID and a name; a parent needs a name 
 
 CSV uses `id,name,registry,registration,dob,sex,colour,url` and optional `sire_id,sire_name,sire_registry,sire_registration,sire_dob,sire_sex,dam_id,dam_name,dam_registry,dam_registration,dam_dob,dam_sex` columns. See the included samples. Uploads are incremental upserts, not replacement snapshots; deleted source rows are not inferred. JSON/CSV are implemented; PDF/OCR, Excel and OPSX are not yet implemented. Use an authorised conversion to CSV first. Upload limit: 20 MiB JSON body, 50,000 rows, smaller batches recommended. The source catalogue stores the uploaded source data locally, including unselected dogs, in order to support lookups; it is excluded from canonical dog listings. If even local staging of unrelated dogs is undesirable, use a curated file or the remote adapter instead.
 
+### Source links and filenames
+
+The dog detail page includes **Source links and files** next to the original source evidence. The browser sends the uploaded filename (not the local path) with each JSON or CSV import. The catalogue retains filenames for each source record, including repeated imports from different files; indexing copies them to each matching canonical dog. API clients may include the optional `filename` field in the `/api/import` JSON body. Filename entries are plain text, not server-side file links.
+
+The `url` field in JSON or CSV is the original online record URL and is shown as a clickable link alongside any uploaded filename. Only absolute HTTP(S) links without embedded login credentials are shown; supply shareable links without secret query parameters. If an authorised API response has no usable record URL, the actual search/offspring endpoint with dog lookup parameters is saved as a labelled API lookup link (it may require access to the adapter). Configured API query parameters and bearer tokens are not copied into fallback links. Evidence attached to a parent from another dog's record is labelled as a sire/dam reference, not a direct record. Multiple sources are preserved without changing identity matching or generation limits.
+
+The database upgrade automatically retains existing observation URLs. Older uploads did not record filenames, so those cannot be recovered automatically: reimport the original file under the same source name and IDs, then refresh indexing. The source catalogue and existing observations remain intact.
+
 ## Authorised HTTP source adapter
 
 Set SOURCE_API_URL to the base URL of a service you control or have permission to access. Optional SOURCE_API_TOKEN / SOURCE_API_TOKEN_FILE supplies a Bearer token. The adapter itself must enforce the upstream licence, permitted rate, source coverage, and any restrictions. Only one remote adapter is configured in this first release; it can aggregate approved upstream sources using unique IDs. Uploaded catalogues can have arbitrary independent source names.
