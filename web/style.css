@@ -2,3 +2,8 @@
 
 /* Long source URLs and filenames may wrap rather than widen the detail page. */
 .source-location { overflow-wrap: anywhere; min-width: 12rem; }
+
+/* Preserve the full Boxer artwork on a light, contrasting surface. */
+.brand{flex-direction:column;justify-content:center;text-align:center;gap:10px}
+.brand-logo{display:block;width:148px;height:auto;aspect-ratio:11/8;object-fit:contain;flex-shrink:0;padding:8px;background:#f8f2e7;border-radius:12px}
+@media(max-width:760px){.brand{flex-direction:row;justify-content:flex-start;text-align:left;gap:12px}.brand-logo{width:72px;padding:4px;border-radius:8px}}
