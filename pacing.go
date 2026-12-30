@@ -90,6 +90,7 @@ type sourceReservation struct {
 // connector tests; each connector copy shares the same gate pointer.
 type sourceGate struct {
 	DB       *sql.DB
+	ID       int
 	Pacing   sourcePacing
 	mu       sync.Mutex
 	next     time.Time
@@ -103,7 +104,7 @@ func (g *sourceGate) reserve(ctx context.Context) (sourceReservation, time.Time,
 	// If the process crashes, another worker cannot immediately hit the server.
 	hold := sourceRequestTimeout + g.Pacing.Max + 5*time.Second
 	if g.DB != nil {
-		err := g.DB.QueryRowContext(ctx, `UPDATE source_request_gate SET next_request_at=clock_timestamp()+($1::bigint*interval '1 millisecond'),revision=revision+1 WHERE id=1 AND next_request_at<=clock_timestamp() RETURNING revision,failures`, hold.Milliseconds()).Scan(&r.revision, &r.failures)
+		err := g.DB.QueryRowContext(ctx, `UPDATE source_request_gate SET next_request_at=clock_timestamp()+($1::bigint*interval '1 millisecond'),revision=revision+1 WHERE id=$2 AND next_request_at<=clock_timestamp() RETURNING revision,failures`, hold.Milliseconds(), max(g.ID, 1)).Scan(&r.revision, &r.failures)
 		if err == nil {
 			return r, time.Time{}, 0, nil
 		}
@@ -111,7 +112,7 @@ func (g *sourceGate) reserve(ctx context.Context) (sourceReservation, time.Time,
 			return r, time.Time{}, 0, err
 		}
 		var until, dbNow time.Time
-		err = g.DB.QueryRowContext(ctx, `SELECT next_request_at, clock_timestamp() FROM source_request_gate WHERE id=1`).Scan(&until, &dbNow)
+		err = g.DB.QueryRowContext(ctx, `SELECT next_request_at, clock_timestamp() FROM source_request_gate WHERE id=$1`, max(g.ID, 1)).Scan(&until, &dbNow)
 		return r, until, until.Sub(dbNow), err
 	}
 	if err := ctx.Err(); err != nil {
@@ -167,7 +168,7 @@ func (g *sourceGate) finish(ctx context.Context, r sourceReservation, delay time
 		if delay%time.Millisecond != 0 {
 			ms++
 		}
-		result, err := g.DB.ExecContext(ctx, `UPDATE source_request_gate SET next_request_at=clock_timestamp()+($1::bigint*interval '1 millisecond'),failures=$2 WHERE id=1 AND revision=$3`, ms, failures, r.revision)
+		result, err := g.DB.ExecContext(ctx, `UPDATE source_request_gate SET next_request_at=clock_timestamp()+($1::bigint*interval '1 millisecond'),failures=$2 WHERE id=$4 AND revision=$3`, ms, failures, r.revision, max(g.ID, 1))
 		if err != nil {
 			return err
 		}

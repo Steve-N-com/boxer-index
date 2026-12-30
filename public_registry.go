@@ -1,0 +1,557 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/temoto/robotstxt"
+	"golang.org/x/net/html"
+	"golang.org/x/net/html/charset"
+)
+
+const registryAgent = "Boxer-Index"
+const registryUA = registryAgent + " (+https://github.com/Steve-N-com/boxer-index)"
+
+// Only these fixed public origins are contacted, never arbitrary record URLs.
+// Direct access is opt-in after checking each provider's permission and terms.
+type RegistryInfo struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	URL        string `json:"url"`
+	Capability string `json:"capability"`
+	Enabled    bool   `json:"enabled"`
+}
+
+var registryDirectory = []RegistryInfo{
+	{ID: "boxeren", Name: "Boxeren.dk", URL: "https://database.boxeren.dk/search.php", Capability: "Name search, ancestors and offspring"},
+	{ID: "boxer-klubben", Name: "Boxer-klubben (Denmark)", URL: "https://www.boxer-klubben.dk/boxer/avlsdatabase/default.asp", Capability: "Registration lookup and ancestors"},
+	{ID: "dutch-dog-data", Name: "Dutch Dog Data", URL: "https://www.dutchdogdata.nl/home", Capability: "Not implemented: interactive search; confirm permission"},
+	{ID: "breed-archive", Name: "The Breed Archive", URL: "https://boxer.breedarchive.com/home/index", Capability: "Not enabled: terms prohibit bots"},
+	{ID: "pedigree-database", Name: "Pedigree Database", URL: "https://www.pedigreedatabase.com/boxer/search.html", Capability: "Not enabled: written permission required"},
+	{ID: "pedigree-online", Name: "Pedigree Online", URL: "https://dogs.pedigreeonline.com/breeds/boxer", Capability: "Not implemented: permission and interface unverified"},
+	{ID: "pedigree-database-com", Name: "Pedigree-database.com", URL: "https://pedigree-database.com/boxer", Capability: "Not implemented: permission and interface unverified"},
+	{ID: "zisonline", Name: "ZISonline", URL: "https://www.bk-muenchen.de/zucht/zisonline/", Capability: "Not public: subscription/login"},
+	{ID: "bol", Name: "Boxer Club Italia BOL", URL: "https://www.boxerclubitalia.it/?Area_Soci___BOL=", Capability: "Not public: membership/login"},
+}
+
+type PublicRegistry struct {
+	Info        RegistryInfo
+	Origin      string
+	Client      *http.Client
+	Gate        *sourceGate
+	robots      *robotstxt.RobotsData
+	robotsUntil time.Time
+	crawlDelay  time.Duration
+}
+
+func configureRegistries(db *sql.DB, pacing sourcePacing, value string) ([]*PublicRegistry, []RegistryInfo, error) {
+	infos := append([]RegistryInfo(nil), registryDirectory...)
+	var result []*PublicRegistry
+	for _, id := range strings.Split(value, ",") {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		index, origin, gateID := 0, "", 0
+		switch id {
+		case "boxeren":
+			origin, gateID = "https://database.boxeren.dk", 2
+		case "boxer-klubben":
+			index, origin, gateID = 1, "https://www.boxer-klubben.dk", 3
+		default:
+			return nil, nil, fmt.Errorf("unsupported PUBLIC_REGISTRIES entry %q", id)
+		}
+		if infos[index].Enabled {
+			continue
+		}
+		infos[index].Enabled = true
+		result = append(result, &PublicRegistry{Info: infos[index], Origin: origin, Client: newConnector("", "").Client, Gate: &sourceGate{DB: db, Pacing: pacing, ID: gateID}})
+	}
+	return result, infos, nil
+}
+
+// Robots rules are checked before every page (cached for at most 24 hours).
+// A missing robots.txt is acceptable; unreadable or denied robots.txt is not.
+func (s *PublicRegistry) get(ctx context.Context, path string, q url.Values) (*html.Node, error) {
+	if time.Now().After(s.robotsUntil) {
+		if _, err := s.request(ctx, "/robots.txt", nil, true); err != nil {
+			return nil, err
+		}
+	}
+	u, err := url.Parse(s.Origin + path)
+	if err != nil {
+		return nil, err
+	}
+	u.RawQuery = q.Encode()
+	if s.robots != nil && !s.robots.FindGroup(registryAgent).Test(u.RequestURI()) {
+		return nil, errors.New("robots.txt disallows lookup")
+	}
+	return s.request(ctx, path, q, false)
+}
+
+func (s *PublicRegistry) request(ctx context.Context, path string, q url.Values, robots bool) (doc *html.Node, err error) {
+	u, e := url.Parse(s.Origin + path)
+	if e != nil {
+		return nil, e
+	}
+	u.RawQuery = q.Encode()
+	req, e := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if e != nil {
+		return nil, e
+	}
+	req.Header.Set("User-Agent", registryUA)
+	if robots {
+		req.Header.Set("Accept", "text/plain")
+	} else {
+		req.Header.Set("Accept", "text/html")
+	}
+	reservation, e := s.Gate.acquire(ctx)
+	if e != nil {
+		return nil, e
+	}
+	delay, failures := s.crawlDelay, 0
+	defer func() {
+		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if e := s.Gate.finish(c, reservation, delay, failures); e != nil {
+			doc = nil
+			err = errors.Join(err, e)
+		}
+	}()
+	resp, e := s.Client.Do(req)
+	if e != nil {
+		failures, delay = sourceBackoff(reservation.failures, 0, 0)
+		delay = max(delay, s.crawlDelay)
+		return nil, errors.New("registry network request failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == 404 {
+		if robots {
+			s.robots = nil
+			s.robotsUntil = time.Now().Add(24 * time.Hour)
+		}
+		return nil, nil
+	}
+	if resp.StatusCode != 200 {
+		failures, delay = sourceBackoff(reservation.failures, resp.StatusCode, retryAfter(resp.Header.Get("Retry-After"), time.Now()))
+		delay = max(delay, s.crawlDelay)
+		return nil, fmt.Errorf("registry HTTP %d; cooling down", resp.StatusCode)
+	}
+	limit := int64(4 << 20)
+	if robots {
+		limit = 512 << 10
+	}
+	data, e := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if e != nil || int64(len(data)) > limit {
+		return nil, errors.New("registry response unreadable or too large")
+	}
+	if robots {
+		media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		if media != "text/plain" {
+			return nil, errors.New("robots.txt was not plain text")
+		}
+		r, e := robotstxt.FromBytes(data)
+		if e != nil {
+			return nil, fmt.Errorf("invalid robots.txt: %w", e)
+		}
+		s.robots = r
+		s.robotsUntil = time.Now().Add(24 * time.Hour)
+		s.crawlDelay = r.FindGroup(registryAgent).CrawlDelay
+		delay = max(delay, s.crawlDelay)
+		return nil, nil
+	}
+	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if media != "text/html" && media != "application/xhtml+xml" {
+		return nil, errors.New("registry response is not HTML")
+	}
+	reader, e := charset.NewReader(strings.NewReader(string(data)), resp.Header.Get("Content-Type"))
+	if e != nil {
+		return nil, e
+	}
+	return html.Parse(reader)
+}
+
+func attr(n *html.Node, k string) string {
+	if n != nil {
+		for _, a := range n.Attr {
+			if a.Key == k {
+				return a.Val
+			}
+		}
+	}
+	return ""
+}
+func hasClass(n *html.Node, c string) bool {
+	for _, v := range strings.Fields(attr(n, "class")) {
+		if v == c {
+			return true
+		}
+	}
+	return false
+}
+func nodes(n *html.Node, p func(*html.Node) bool) []*html.Node {
+	var out []*html.Node
+	var visit func(*html.Node)
+	visit = func(x *html.Node) {
+		if x == nil {
+			return
+		}
+		if x.Type == html.ElementNode && p(x) {
+			out = append(out, x)
+		}
+		for c := x.FirstChild; c != nil; c = c.NextSibling {
+			visit(c)
+		}
+	}
+	visit(n)
+	return out
+}
+func first(n *html.Node, p func(*html.Node) bool) *html.Node {
+	xs := nodes(n, p)
+	if len(xs) > 0 {
+		return xs[0]
+	}
+	return nil
+}
+func tag(n *html.Node, t string) *html.Node {
+	return first(n, func(x *html.Node) bool { return x.Data == t })
+}
+func class(n *html.Node, c string) *html.Node {
+	return first(n, func(x *html.Node) bool { return hasClass(x, c) })
+}
+func elementID(n *html.Node, id string) *html.Node {
+	return first(n, func(x *html.Node) bool { return attr(x, "id") == id })
+}
+func nodeText(n *html.Node) string {
+	var b strings.Builder
+	var walk func(*html.Node)
+	walk = func(x *html.Node) {
+		if x == nil || x.Type == html.ElementNode && (x.Data == "script" || x.Data == "style") {
+			return
+		}
+		if x.Type == html.TextNode {
+			b.WriteString(x.Data)
+			b.WriteByte(' ')
+		}
+		for c := x.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(n)
+	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+var numericID = regexp.MustCompile(`^[0-9]{1,15}$`)
+var clubID = regexp.MustCompile(`^[A-Za-z0-9/ -]{1,50}$`)
+var registrationPattern = regexp.MustCompile(`(?i)^(NHSB|LOSH|LOE|DBZB|DZB|VDH/DZB|DK|SE|FI|NO|AKC|KCSB|KC|LOF|ROI|LOI)\s*([0-9][A-Za-z0-9/ -]*)$`)
+
+func registration(r *Ref, value string) {
+	m := registrationPattern.FindStringSubmatch(strings.TrimSpace(value))
+	if len(m) == 3 {
+		r.Registry = strings.ToUpper(m[1])
+		r.Registration = strings.TrimSpace(m[2])
+		if r.Registry == "DBZB" {
+			r.Registry = "DZB"
+		}
+	}
+}
+func registryDate(s string) string {
+	for _, layout := range []string{"02.01.2006", "02-01-2006", "2006-01-02", "2.1.2006"} {
+		if t, e := time.Parse(layout, s); e == nil {
+			return t.Format("2006-01-02")
+		}
+	}
+	return ""
+}
+func registrySex(s string) string {
+	switch strings.ToLower(s) {
+	case "han", "male", "m":
+		return "M"
+	case "tæve", "female", "f":
+		return "F"
+	}
+	return ""
+}
+func boxerenRef(a *html.Node) *Ref {
+	if a == nil {
+		return nil
+	}
+	u, e := url.Parse(attr(a, "href"))
+	if e != nil || u.Host != "" || u.Scheme != "" || strings.TrimPrefix(u.Path, "/") != "hund.php" {
+		return nil
+	}
+	id := u.Query().Get("hid")
+	name := nodeText(a)
+	if !numericID.MatchString(id) || normalize(name) == "" || len(name) > 300 {
+		return nil
+	}
+	return &Ref{ID: id, Name: name}
+}
+func boxerenProfile(doc *html.Node, id, origin string, includeChildren bool) (Record, []Sourced, error) {
+	h := class(doc, "dog-name")
+	if h == nil {
+		return Record{}, nil, errors.New("Boxeren profile structure not recognised")
+	}
+	r := Record{Ref: Ref{ID: id, Name: nodeText(h)}, URL: origin + "/hund.php?hid=" + url.QueryEscape(id)}
+	registration(&r.Ref, nodeText(class(h.Parent, "registration")))
+	for _, row := range nodes(doc, func(n *html.Node) bool { return hasClass(n, "info-row") }) {
+		v := nodeText(class(row, "info-value"))
+		switch nodeText(class(row, "info-label")) {
+		case "Born":
+			r.DOB = registryDate(v)
+		case "Gender":
+			r.Sex = registrySex(v)
+		case "Colour":
+			r.Colour = v
+		}
+	}
+	ped := elementID(doc, "pedigree")
+	if ped == nil {
+		return r, nil, errors.New("Boxeren pedigree section missing")
+	}
+	parents := nodes(ped, func(n *html.Node) bool { return n.Data == "td" && attr(n, "rowspan") == "8" })
+	if len(parents) == 2 {
+		r.Sire = boxerenRef(class(parents[0], "pedigree-name"))
+		r.Dam = boxerenRef(class(parents[1], "pedigree-name"))
+	} else if len(parents) != 0 {
+		return r, nil, errors.New("Boxeren pedigree layout changed")
+	}
+	if e := validateRecord(r); e != nil {
+		return r, nil, e
+	}
+	if !includeChildren {
+		return r, nil, nil
+	}
+	section := elementID(doc, "offspring")
+	if section == nil {
+		return r, nil, errors.New("Boxeren offspring section missing")
+	}
+	var children []Sourced
+	seen := map[string]bool{}
+	for _, year := range nodes(section, func(n *html.Node) bool { return n.Data == "details" && hasClass(n, "offspring-year") }) {
+		for _, row := range nodes(year, func(n *html.Node) bool { return n.Data == "tr" }) {
+			cells := nodes(row, func(n *html.Node) bool { return n.Data == "td" })
+			if len(cells) == 0 {
+				continue
+			}
+			if len(cells) < 4 {
+				return r, nil, errors.New("Boxeren offspring table changed")
+			}
+			ref := boxerenRef(tag(cells[1], "a"))
+			if ref == nil || ref.ID == r.ID || seen[ref.ID] {
+				continue
+			}
+			seen[ref.ID] = true
+			ref.DOB = registryDate(nodeText(cells[0]))
+			ref.Sex = registrySex(nodeText(cells[3]))
+			child := Record{Ref: *ref, Colour: nodeText(cells[2]), URL: origin + "/hund.php?hid=" + url.QueryEscape(ref.ID)}
+			parent := r.Ref
+			switch r.Sex {
+			case "M":
+				child.Sire = &parent
+			case "F":
+				child.Dam = &parent
+			default:
+				return r, nil, errors.New("Boxeren parent sex unknown")
+			}
+			if e := validateRecord(child); e != nil {
+				return r, nil, e
+			}
+			children = append(children, Sourced{Source: "boxeren", Record: child})
+			if len(children) > 10000 {
+				return r, nil, errors.New("Boxeren offspring limit exceeded")
+			}
+		}
+	}
+	if len(children) == 0 && !strings.HasPrefix(nodeText(class(section, "section-subtitle")), "0 offspring") {
+		return r, nil, errors.New("Boxeren offspring list not recognised")
+	}
+	return r, children, nil
+}
+
+// Fetch only exact matching result cards, then a bounded number of profiles.
+// A known source ID avoids a search and gives a stable anchor for ancestors.
+func (s *PublicRegistry) lookup(ctx context.Context, d Dog, ids map[string]map[string]bool, children map[string][]Sourced) ([]Sourced, error) {
+	var candidates []string
+	for id := range ids[s.Info.ID] {
+		if s.Info.ID == "boxeren" && numericID.MatchString(id) || s.Info.ID == "boxer-klubben" && clubID.MatchString(id) {
+			candidates = append(candidates, id)
+		}
+	}
+	if len(candidates) == 0 && s.Info.ID == "boxeren" {
+		if len(strings.TrimSpace(d.Name)) < 2 {
+			return nil, nil
+		}
+		doc, e := s.get(ctx, "/search.php", url.Values{"name": {d.Name}, "lang": {"en"}})
+		if e != nil {
+			return nil, e
+		}
+		if doc == nil {
+			return nil, errors.New("Boxeren search page missing")
+		}
+		for _, a := range nodes(doc, func(n *html.Node) bool { return n.Data == "a" && hasClass(n, "search-result-card") }) {
+			name := nodeText(class(a, "search-result-name"))
+			var candidate Ref
+			registration(&candidate, nodeText(class(a, "search-result-registration")))
+			sameReg := false
+			for _, reg := range d.Registrations {
+				if k := registrationKey(reg); k != "" && k == registrationKey(candidate) {
+					sameReg = true
+				}
+			}
+			if normalize(name) != normalize(d.Name) && !sameReg {
+				continue
+			}
+			u, e := url.Parse(attr(a, "href"))
+			if e == nil && u.Host == "" && u.Scheme == "" && strings.TrimPrefix(u.Path, "/") == "hund.php" && numericID.MatchString(u.Query().Get("hid")) {
+				candidates = append(candidates, u.Query().Get("hid"))
+			}
+		}
+	} else if len(candidates) == 0 {
+		for _, reg := range d.Registrations {
+			v := strings.ToUpper(reg.Registry) + strings.TrimSpace(reg.Registration)
+			if strings.EqualFold(reg.Registry, "DZB") {
+				v = "DBZB" + reg.Registration
+			}
+			if clubID.MatchString(v) {
+				candidates = append(candidates, v)
+			}
+		}
+	}
+	if len(candidates) > 2 {
+		return nil, errors.New("multiple registry candidates; refine identity using registration or date of birth")
+	}
+	var out []Sourced
+	seen := map[string]bool{}
+	for _, id := range candidates {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		var r Record
+		var err error
+		if s.Info.ID == "boxeren" {
+			doc, e := s.get(ctx, "/hund.php", url.Values{"hid": {id}, "lang": {"en"}})
+			if e != nil {
+				return out, e
+			}
+			if doc == nil {
+				continue
+			}
+			var offspring []Sourced
+			r, offspring, err = boxerenProfile(doc, id, s.Origin, children != nil)
+			if children != nil && err == nil {
+				children[id] = offspring
+			}
+		} else {
+			doc, e := s.get(ctx, "/boxer/avlsdatabase/grunddata.asp", url.Values{"hundID": {id}})
+			if e != nil {
+				return out, e
+			}
+			if doc == nil {
+				continue
+			}
+			r, err = clubProfile(doc, id, s.Origin)
+		}
+		if err != nil {
+			return out, err
+		}
+		if normalize(r.Name) != normalize(d.Name) && !identityMatch(d, r.Ref) && !ids[s.Info.ID][id] {
+			continue
+		}
+		out = append(out, Sourced{Source: s.Info.ID, Record: r})
+	}
+	return out, nil
+}
+
+func clubProfile(doc *html.Node, id, origin string) (Record, error) {
+	// The public dog page has a heading followed by labelled Far/Mor, registration,
+	// birth date and sex fields. Read only those fields, never owner/breeder data.
+	fields := map[string]*html.Node{}
+	for _, h := range nodes(doc, func(n *html.Node) bool { return n.Data == "h4" }) {
+		switch nodeText(h) {
+		case "Far", "Mor", "Stambogsnummer", "Født", "Køn", "Farve":
+			fields[nodeText(h)] = h
+		}
+	}
+	field := func(k string) string {
+		h := fields[k]
+		if h == nil {
+			return ""
+		}
+		var b strings.Builder
+		for n := h.NextSibling; n != nil; n = n.NextSibling {
+			if n.Type == html.ElementNode && n.Data == "h4" {
+				break
+			}
+			b.WriteString(nodeText(n))
+			b.WriteByte(' ')
+		}
+		return strings.TrimSpace(b.String())
+	}
+	if fields["Stambogsnummer"] == nil || normalize(field("Stambogsnummer")) != normalize(id) {
+		return Record{}, errors.New("Danish club profile registration not recognised")
+	}
+	// The closest earlier h3 to the Far section is the dog's name.
+	var heading *html.Node
+	for _, n := range nodes(doc, func(n *html.Node) bool { return n.Data == "h3" || n == fields["Far"] }) {
+		if n == fields["Far"] {
+			break
+		}
+		heading = n
+	}
+	name := ""
+	if b := tag(heading, "b"); b != nil {
+		for n := b.FirstChild; n != nil; n = n.NextSibling {
+			if n.Type == html.ElementNode && n.Data == "br" {
+				break
+			}
+			name += nodeText(n)
+		}
+	} else {
+		name = nodeText(heading)
+	}
+	r := Record{Ref: Ref{ID: id, Name: strings.TrimSpace(name), DOB: registryDate(field("Født")), Sex: registrySex(field("Køn"))}, Colour: field("Farve"), URL: origin + "/boxer/avlsdatabase/grunddata.asp?hundID=" + url.QueryEscape(id)}
+	registration(&r.Ref, field("Stambogsnummer"))
+	parent := func(k string) *Ref {
+		h := fields[k]
+		if h == nil {
+			return nil
+		}
+		for n := h.NextSibling; n != nil; n = n.NextSibling {
+			if n.Type == html.ElementNode && n.Data == "h4" {
+				break
+			}
+			a := tag(n, "a")
+			if a == nil {
+				continue
+			}
+			u, e := url.Parse(attr(a, "href"))
+			if e != nil || u.Host != "" || u.Scheme != "" || !strings.HasSuffix(u.Path, "grunddata.asp") {
+				continue
+			}
+			pid := u.Query().Get("hundID")
+			if !clubID.MatchString(pid) {
+				continue
+			}
+			p := &Ref{ID: pid, Name: nodeText(a)}
+			registration(p, pid)
+			if validRef(*p) == nil {
+				return p
+			}
+		}
+		return nil
+	}
+	r.Sire = parent("Far")
+	r.Dam = parent("Mor")
+	return r, validateRecord(r)
+}

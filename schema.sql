@@ -77,3 +77,7 @@ CREATE TABLE IF NOT EXISTS source_request_gate (
  failures int NOT NULL DEFAULT 0 CHECK(failures BETWEEN 0 AND 6)
 );
 INSERT INTO source_request_gate(id) VALUES(1) ON CONFLICT DO NOTHING;
+
+-- Separate persistent cooldowns for approved public registries.
+ALTER TABLE source_request_gate DROP CONSTRAINT IF EXISTS source_request_gate_id_check;
+INSERT INTO source_request_gate(id) VALUES(2),(3) ON CONFLICT DO NOTHING;

@@ -47,6 +47,7 @@ type App struct {
 	User       string
 	Auth       *passwordVerifier
 	APIEnabled bool
+	Registries []RegistryInfo
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -147,7 +148,7 @@ func (a App) status(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, e)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"dogs": dogs, "roots": roots, "queued": queued, "running": running, "failed": failed, "conflicts": conflicts, "catalogue": catalogue, "api_enabled": a.APIEnabled})
+	writeJSON(w, 200, map[string]any{"dogs": dogs, "roots": roots, "queued": queued, "running": running, "failed": failed, "conflicts": conflicts, "catalogue": catalogue, "api_enabled": a.APIEnabled, "public_registries": a.Registries})
 }
 func (a App) dogs(w http.ResponseWriter, r *http.Request) {
 	v, e := searchDogs(r.Context(), a.DB, r.URL.Query().Get("q"))
@@ -551,9 +552,13 @@ func main() {
 	if connector.Base != "" {
 		log.Printf("Online source pacing: %s to %s between requests", pacing.Min, pacing.Max)
 	}
-	a := App{DB: db, User: env("APP_USER", "admin"), Auth: auth, APIEnabled: connector.Base != ""}
+	registries, registryInfos, e := configureRegistries(db, pacing, os.Getenv("PUBLIC_REGISTRIES"))
+	if e != nil {
+		log.Fatal(e)
+	}
+	a := App{Registries: registryInfos, DB: db, User: env("APP_USER", "admin"), Auth: auth, APIEnabled: connector.Base != ""}
 	workerDone := make(chan struct{})
-	go func() { defer close(workerDone); Worker{db, connector}.Run(ctx) }()
+	go func() { defer close(workerDone); Worker{DB: db, Connector: connector, Registries: registries}.Run(ctx) }()
 	server := &http.Server{Addr: env("LISTEN_ADDR", ":8080"), Handler: a.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 60 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 60 * time.Second}
 	go func() {
 		log.Printf("Boxer Index listening on %s", server.Addr)

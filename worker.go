@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 )
 
 type Worker struct {
-	DB        *sql.DB
-	Connector Connector
+	DB         *sql.DB
+	Connector  Connector
+	Registries []*PublicRegistry
 }
 
 func (w Worker) schedule(ctx context.Context) error {
@@ -92,6 +94,20 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		return e
 	}
 	all := append(local, remote...)
+	var sourceWarnings []string
+	var publicChildren map[string][]Sourced
+	if j.Direction == "down" && depthAllowed(j.Depth, r.OffspringLimit) {
+		publicChildren = map[string][]Sourced{}
+	}
+	for _, registry := range w.Registries {
+		sourceCtx, cancel := context.WithTimeout(ctx, 75*time.Second)
+		found, err := registry.lookup(sourceCtx, d, ids, publicChildren)
+		cancel()
+		all = append(all, found...)
+		if err != nil {
+			sourceWarnings = append(sourceWarnings, registry.Info.ID+": "+err.Error())
+		}
+	}
 	selected, ambiguous := exactCandidates(d, all, ids)
 	// Resolve identity first before looking for descendants, which may depend on newly
 	// discovered registrations. A second lookup is performed inside this job after commit.
@@ -190,6 +206,11 @@ func (w Worker) process(ctx context.Context, j Job) error {
 			return e
 		}
 		children = append(local, remote...)
+		for _, s := range selected {
+			if s.Source == "boxeren" && ids[s.Source][s.Record.ID] {
+				children = append(children, publicChildren[s.Record.ID]...)
+			}
+		}
 	}
 	tx, e = w.DB.BeginTx(ctx, nil)
 	if e != nil {
@@ -276,6 +297,15 @@ func (w Worker) process(ctx context.Context, j Job) error {
 	}
 	if ambiguous {
 		note = "Identity review required"
+	}
+	if len(sourceWarnings) > 0 {
+		if note != "" {
+			note += "; "
+		}
+		note += strings.Join(sourceWarnings, "; ")
+		if len(note) > 1000 {
+			note = note[:1000]
+		}
 	}
 	_, e = tx.ExecContext(ctx, `UPDATE jobs SET state='done',error=$3,lease_until=NULL,updated_at=now() WHERE id=$1 AND attempts=$2 AND state='running'`, j.ID, j.Attempts, note)
 	if e != nil {

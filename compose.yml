@@ -19,6 +19,7 @@ services:
       DATABASE_URL: postgres://boxer:${POSTGRES_PASSWORD}@db:5432/boxer?sslmode=disable
       APP_USER: ${APP_USER:-admin}
       APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD (minimum 12 characters)}
+      PUBLIC_REGISTRIES: ${PUBLIC_REGISTRIES:-}
       SOURCE_API_URL: ${SOURCE_API_URL:-}
       SOURCE_API_MIN_DELAY: ${SOURCE_API_MIN_DELAY:-10s}
       SOURCE_API_MAX_DELAY: ${SOURCE_API_MAX_DELAY:-20s}

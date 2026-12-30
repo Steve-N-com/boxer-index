@@ -8,7 +8,7 @@ A private, selective Boxer pedigree index. Go, PostgreSQL and an embedded respon
 - Independently enable ancestor and offspring traversal. Generation limits are per root; zero means unlimited. Offspring indexing is disabled by default.
 - Optionally traverse ancestors of discovered offspring, using the root's ancestor depth setting.
 - Upload an authorised JSON or CSV source file. Records go into a **separate source catalogue**. Only selected family branches enter the canonical dog database. Refresh a root after updating its catalogue.
-- Configure an optional authorised HTTP adapter. No named public registry scraper is shipped or enabled. The adapter is a contract, not an assertion that any registry offers such an API.
+- Configure optional direct public registry lookups or an authorised HTTP adapter. Public registry scraping is opt-in and limited to selected dogs.
 - Persistent background jobs: generation-aware work de-duplication, leased claims, up to five attempts with backoff, periodic refreshes and explicit reindexing. Multiple roots can share canonical dogs. Pausing a root or changing its settings invalidates its old run.
 - Conservative automatic identity resolution, source observations, parentage links, conflict review and cycle checks. Existing canonical dogs remain after indexing is disabled.
 - Browser-based root management, search, dog details, parent/offspring links, source evidence, job status and conflict acknowledgment.
@@ -144,6 +144,30 @@ The `url` field in JSON or CSV is the original online record URL and is shown as
 
 The database upgrade automatically retains existing observation URLs. Older uploads did not record filenames, so those cannot be recovered automatically: reimport the original file under the same source name and IDs, then refresh indexing. The source catalogue and existing observations remain intact.
 
+## Direct public registry lookups
+
+The **Data sources** page lists the known Boxer databases and the current support status. Two public HTML adapters are included; neither is enabled by default. Review the provider's current terms and obtain permission for automated retrieval before enabling it. Public visibility or private use does not by itself establish authorisation.
+
+For Docker Swarm/Portainer or Compose, set the stack environment variable:
+
+```dotenv
+PUBLIC_REGISTRIES=boxeren,boxer-klubben
+```
+
+Set just one identifier to enable only that provider, or leave empty to disable all direct scraping. Redeploy, then add or refresh an indexing root. Existing uploads and the authorised HTTP connector continue to work. Scraped records pass through the same identity checks and selected generation limits; source links use the actual registry dog page. Only the dog identification and lineage fields are retained.
+
+| Source | Direct support |
+| --- | --- |
+| [Boxeren.dk](https://database.boxeren.dk/search.php) | Exact-name search, known profile IDs, direct parents, and direct offspring from the selected dog's profile |
+| [Boxer-klubben](https://www.boxer-klubben.dk/boxer/avlsdatabase/default.asp) | Targeted registration lookup and linked parents; name-only search and offspring not implemented |
+| [Dutch Dog Data](https://www.dutchdogdata.nl/home) | Not implemented: interactive search/permission to verify |
+| [The Breed Archive](https://boxer.breedarchive.com/home/termsofuse) | Not scraped: published terms prohibit automated access |
+| [Pedigree Database](https://www.pedigreedatabase.com/poodle/terms_of_service.html) | Not scraped: written permission required for copying pedigree collections |
+| [Pedigree Online](https://dogs.pedigreeonline.com/breeds/boxer) and [Pedigree-database.com](https://pedigree-database.com/boxer) | Not implemented: interface and permission unverified |
+| [ZISonline](https://www.bk-muenchen.de/zucht/zisonline/) and [BOL](https://www.boxerclubitalia.it/?Area_Soci___BOL=) | Subscription/member access; use authorised exports or adapters |
+
+The direct adapters use fixed HTTPS origins, no login, no redirects, no headless browser, no identity rotation, and no bulk or wildcard crawl. The public search and record markup was inspected in December 2026; parser tests use fictional HTML fixtures. Actual automated access from a deployed instance still needs verification, including current robots.txt. A missing robots.txt (404) is accepted; access denial, unexpected content and failed retrieval stop that lookup. Robots rules are cached for 24 hours; matching disallow rules prevent access and declared crawl-delay increases the request cooldown. Each registry has an independent PostgreSQL-backed pacing gate, with the same configured delay and backoff as the HTTP adapter. Each provider is bounded to 75 seconds per job and at most two candidate profiles; refine ambiguous names using verified registrations or dates of birth. Offspring are extracted only for enabled downward indexing within its generation limit. Source-specific failures are shown in the job note and revisited on a subsequent root refresh, so an unavailable public site does not discard other sources. Longer cooldowns may make a run incomplete until a later refresh. Website changes may require updating an adapter.
+
 ## Authorised HTTP source adapter
 
 Set SOURCE_API_URL to the base URL of a service you control or have permission to access. Optional SOURCE_API_TOKEN / SOURCE_API_TOKEN_FILE supplies a Bearer token. The adapter itself must enforce the upstream licence, permitted rate, source coverage, and any restrictions. Only one remote adapter is configured in this first release; it can aggregate approved upstream sources using unique IDs. Uploaded catalogues can have arbitrary independent source names.
@@ -163,7 +187,7 @@ The authorised connector deliberately takes its time: by default, after each onl
 
 Set `SOURCE_API_MIN_DELAY` and `SOURCE_API_MAX_DELAY` to Go duration strings (e.g. `20s` and `45s`) to match the provider's limits. Supported values satisfy 5s ≤ minimum ≤ maximum ≤ 60s; invalid settings fail startup. Never use a faster setting than the provider permits. HTTP 429, server errors (5xx) and network failures slow the entire adapter with exponential cooldowns from 1 minute to 30 minutes. Valid `Retry-After` seconds or HTTP dates are honoured when longer, including cooldowns longer than a job lease. HTTP 401/403 pause requests for at least one hour; investigate permissions rather than trying to bypass the denial. Cooldowns do not consume retry attempts for jobs that did not send a request. The application uses an identifying `User-Agent` and never rotates identities or follows redirects to evade restrictions.
 
-The delay controls requests from Boxer Index to its configured authorised adapter, not individual upstream requests made internally by that adapter. The adapter must independently respect each provider's terms, access restrictions, robots policy where applicable, and rate limits. No direct website scraper or browser impersonation is added.
+The delay controls requests from Boxer Index to its configured authorised adapter, not individual upstream requests made internally by that adapter. The adapter must independently respect each provider's terms, access restrictions, robots policy where applicable, and rate limits. The opt-in direct registry adapters separately enforce the same pacing and robots rules. No browser impersonation is used.
 
 ## Identity rules and limitations
 
@@ -173,7 +197,7 @@ A name-only seed can resolve a unique candidate, or multiple compatible candidat
 
 The first populated canonical birth date, sex and colour are retained rather than overwritten; source identity/date/sex conflicts, conflicting parents and cycles are flagged. Alternate colours and names remain in observations. No probabilistic fuzzy matching or ownership/microchip collection. Do not upload human personal information; the application only needs dog identification and lineage fields.
 
-No automatic bulk scraping of publicly searchable websites is included. Obtain appropriate authorisation before connecting a registry. A private instance does not eliminate terms or database rights. Named external sources require a compatible export or a separately implemented, authorised adapter.
+No automatic bulk scraping of publicly searchable websites is included. Obtain appropriate authorisation before connecting a registry. A private instance does not eliminate terms or database rights. Other named external sources require a compatible export or an authorised adapter until direct support is implemented.
 
 ## Configuration
 
@@ -184,6 +208,7 @@ No automatic bulk scraping of publicly searchable websites is included. Obtain a
 | APP_PASSWORD or APP_PASSWORD_FILE | Required, minimum 12 characters |
 | APP_USER | admin by default |
 | LISTEN_ADDR | :8080 by default |
+| PUBLIC_REGISTRIES | Comma-separated opt-in direct registry IDs: `boxeren`, `boxer-klubben`; default empty |
 | SOURCE_API_URL | Optional authorised adapter URL |
 | SOURCE_API_TOKEN / SOURCE_API_TOKEN_FILE | Optional bearer token |
 | SOURCE_API_MIN_DELAY | Minimum pause after online requests, default `10s` |
@@ -223,4 +248,4 @@ A scheduled run (or a manual run on the default branch) creates or updates one G
 
 ## Scope of this initial release
 
-This initial implementation focuses on targeted indexing and identity integrity. Future work: rich multi-generation pedigree views, fuzzy/manual merge workflows, genotype/health/title ingestion, COI/AVK and mating analysis, PDF imports, per-source rate control and additional explicitly authorised provider connectors. It is not a certified pedigree registry.
+This initial implementation focuses on targeted indexing and identity integrity. Future work: rich multi-generation pedigree views, fuzzy/manual merge workflows, genotype/health/title ingestion, COI/AVK and mating analysis, PDF imports, additional explicitly authorised provider connectors. It is not a certified pedigree registry.
