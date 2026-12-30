@@ -55,7 +55,7 @@ services:
         - "traefik.enable=true"
         - "traefik.swarm.network=traefik_proxy"
         - "traefik.docker.network=traefik_proxy"
-        - "traefik.http.routers.boxer-index.rule=Host(`boxer-index.swarm.r1`)"
+        - "traefik.http.routers.boxer-index.rule=Host(`${BOXER_HOSTNAME:-boxer-index.example.com}`)"
         - "traefik.http.routers.boxer-index.entrypoints=websecure"
         - "traefik.http.routers.boxer-index.tls=true"
         - "traefik.http.services.boxer-index.loadbalancer.server.port=8080"
