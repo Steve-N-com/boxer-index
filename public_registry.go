@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -28,6 +29,7 @@ type RegistryInfo struct {
 	Name       string `json:"name"`
 	URL        string `json:"url"`
 	Capability string `json:"capability"`
+	TermsURL   string `json:"terms_url,omitempty"`
 	Enabled    bool   `json:"enabled"`
 }
 
@@ -37,7 +39,7 @@ var registryDirectory = []RegistryInfo{
 	{ID: "dutch-dog-data", Name: "Dutch Dog Data", URL: "https://www.dutchdogdata.nl/home", Capability: "Name and registration search, linked ancestors and listed offspring"},
 	{ID: "breed-archive", Name: "The Breed Archive", URL: "https://boxer.breedarchive.com/home/index", Capability: "Not enabled: terms prohibit bots"},
 	{ID: "pedigree-database", Name: "Pedigree Database", URL: "https://www.pedigreedatabase.com/boxer/search.html", Capability: "Not enabled: written permission required"},
-	{ID: "pedigree-online", Name: "Pedigree Online", URL: "https://dogs.pedigreeonline.com/breeds/boxer", Capability: "Not implemented: permission and interface unverified"},
+	{ID: "pedigree-online", Name: "Pedigree Online", URL: "https://dogs.pedigreeonline.com/breeds/boxer", Capability: "Experimental Chromium name/registration search, ancestors and offspring; written permission required", TermsURL: "https://dogs.pedigreeonline.com/terms"},
 	{ID: "pedigree-database-com", Name: "Pedigree-database.com", URL: "https://pedigree-database.com/boxer", Capability: "Not implemented: permission and interface unverified"},
 	{ID: "zisonline", Name: "ZISonline", URL: "https://www.bk-muenchen.de/zucht/zisonline/", Capability: "Not public: subscription/login"},
 	{ID: "bol", Name: "Boxer Club Italia BOL", URL: "https://www.boxerclubitalia.it/?Area_Soci___BOL=", Capability: "Not public: membership/login"},
@@ -70,6 +72,11 @@ func configureRegistries(db *sql.DB, pacing sourcePacing, value string) ([]*Publ
 			index, origin, gateID = 1, "https://www.boxer-klubben.dk", 3
 		case dutchSource:
 			index, origin, gateID = 2, dutchOrigin, 4
+		case pedigreeOnlineSource:
+			if os.Getenv("PEDIGREE_ONLINE_AUTHORISED") != "true" {
+				return nil, nil, errors.New("Pedigree Online terms restrict automated retrieval; set PEDIGREE_ONLINE_AUTHORISED=true only after obtaining written permission")
+			}
+			index, origin, gateID = 5, pedigreeOnlineOrigin, 5
 		default:
 			return nil, nil, fmt.Errorf("unsupported PUBLIC_REGISTRIES entry %q", id)
 		}
@@ -395,6 +402,9 @@ func boxerenProfile(doc *html.Node, id, origin string, includeChildren bool) (Re
 func (s *PublicRegistry) lookup(ctx context.Context, d Dog, ids map[string]map[string]bool, children map[string][]Sourced) ([]Sourced, error) {
 	if s.Info.ID == dutchSource {
 		return s.dutchLookup(ctx, d, ids, children)
+	}
+	if s.Info.ID == pedigreeOnlineSource {
+		return s.poLookup(ctx, d, ids, children)
 	}
 	var candidates []string
 	for id := range ids[s.Info.ID] {
