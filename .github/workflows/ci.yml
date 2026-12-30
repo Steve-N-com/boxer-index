@@ -35,7 +35,8 @@ jobs:
       - run: go vet ./...
       - run: go test -race -v ./...
       - run: node --check web/app.js
-      - run: node --test tests/pagination.test.cjs
+      - run: node --check web/pedigree.js
+      - run: node --test tests/*.test.cjs
       - name: Validate deployment configuration
         run: |
           docker stack config --compose-file stack.yml >/dev/null
@@ -65,4 +66,4 @@ jobs:
           docker run --rm --network boxer-ci-registry-browser \
             -e DUTCH_BROWSER_ADDR=boxer-ci-browser:9230 -e TEST_CHROMIUM=1 \
             -v "$RUNNER_TEMP/boxer-browser-test:/test:ro" \
-            --entrypoint /test boxer-index:test -test.run '^Test(Dutch|PedigreeOnline|ChiensDeFrance|CentraleCanine)BrowserRenderedSearch$' -test.v
+            --entrypoint /test boxer-index:test -test.run '^Test((Dutch|PedigreeOnline|ChiensDeFrance|CentraleCanine)BrowserRenderedSearch|PedigreeGraphBrowserRenderedUI)$' -test.v

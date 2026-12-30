@@ -130,6 +130,7 @@ func (a App) routes() http.Handler {
 	m.HandleFunc("GET /api/status", a.status)
 	m.HandleFunc("GET /api/dogs", a.dogs)
 	m.HandleFunc("GET /api/dogs/{id}", a.detail)
+	m.HandleFunc("GET /api/dogs/{id}/pedigree", a.pedigree)
 	m.HandleFunc("GET /api/roots", a.roots)
 	m.HandleFunc("POST /api/roots", a.saveRoot)
 	m.HandleFunc("POST /api/roots/{id}/refresh", a.refresh)

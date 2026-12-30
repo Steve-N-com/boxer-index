@@ -1,0 +1,267 @@
+'use strict';
+
+const pedigree=(()=>{
+ const CARD_W=224,CARD_H=100,COL_GAP=38,ROW_GAP=86,MARGIN=60;
+ let selectedUp=3,selectedDown=2,cleanup=null;
+
+ // A layered DAG, not a binary tree. A dog has one node regardless of how
+ // many paths reach it. Longest in-view paths determine vertical placement
+ // so all parent-to-child arrows point down, even with pedigree collapse.
+ function layoutGraph(data){
+  const nodes=new Map(data.nodes.map(n=>[n.id,{...n,rank:n.ancestor_depth?-n.ancestor_depth:n.offspring_depth||0}]));
+  const root=nodes.get(data.root_id);
+  if(!root)throw Error('Selected dog is missing from this pedigree.');
+  const edges=data.edges.filter(e=>nodes.has(e.parent_id)&&nodes.has(e.child_id));
+  const outgoing=new Map(),incoming=new Map(),degree=new Map();
+  for(const n of nodes.values()){outgoing.set(n.id,[]);incoming.set(n.id,[]);degree.set(n.id,0)}
+  for(const e of edges){outgoing.get(e.parent_id).push(e.child_id);incoming.get(e.child_id).push(e.parent_id);degree.set(e.child_id,degree.get(e.child_id)+1)}
+  const order=[...nodes.keys()].filter(id=>degree.get(id)===0);
+  for(let i=0;i<order.length;i++){for(const child of outgoing.get(order[i])){degree.set(child,degree.get(child)-1);if(degree.get(child)===0)order.push(child)}}
+  if(order.length!==nodes.size)throw Error('A circular parent relationship prevents drawing this pedigree. Review the conflicting pedigree data.');
+  root.rank=0;
+  for(let i=order.length-1;i>=0;i--){
+   const child=nodes.get(order[i]);
+   if(child.id===root.id||child.ancestor_depth){
+    for(const id of incoming.get(child.id)){const p=nodes.get(id);if(p.ancestor_depth)p.rank=Math.min(p.rank,child.rank-1)}
+   }
+  }
+  for(const id of order){
+   const parent=nodes.get(id);
+   if(parent.id===root.id||parent.offspring_depth){
+    for(const childID of outgoing.get(id)){const c=nodes.get(childID);if(c.offspring_depth)c.rank=Math.max(c.rank,parent.rank+1)}
+   }
+  }
+  const layers=new Map();
+  for(const n of nodes.values()){
+   if(!layers.has(n.rank))layers.set(n.rank,[]);
+   layers.get(n.rank).push(n);
+  }
+  const ranks=[...layers.keys()].sort((a,b)=>a-b);
+  for(const layer of layers.values())layer.sort((a,b)=>a.name.localeCompare(b.name)||a.id-b.id);
+  // A pair of barycentric sweeps keeps related dogs closer and reduces
+  // edge crossings while retaining deterministic positions.
+  const positions=new Map();
+  function update(layer){layer.forEach((n,i)=>positions.set(n.id,(i+.5)/layer.length))}
+  for(const layer of layers.values())update(layer);
+  function sweep(keys,neighbors){
+   for(const rank of keys){
+    const layer=layers.get(rank);
+    const scores=new Map(layer.map(n=>{
+     const adj=neighbors.get(n.id).map(id=>positions.get(id));
+     return [n.id,adj.length?adj.reduce((a,b)=>a+b,0)/adj.length:positions.get(n.id)];
+    }));
+    layer.sort((a,b)=>scores.get(a.id)-scores.get(b.id)||positions.get(a.id)-positions.get(b.id)||a.id-b.id);
+    update(layer);
+   }
+  }
+  for(let i=0;i<2;i++){sweep(ranks,incoming);sweep([...ranks].reverse(),outgoing)}
+  const maxColumns=Math.max(...[...layers.values()].map(l=>l.length));
+  const width=maxColumns*CARD_W+(maxColumns-1)*COL_GAP+MARGIN*2;
+  const minRank=ranks[0],maxRank=ranks.at(-1),height=(maxRank-minRank)*(CARD_H+ROW_GAP)+CARD_H+MARGIN*2;
+  const bounds=new Map();
+  for(const [rank,layer] of layers){
+   const layerWidth=layer.length*CARD_W+(layer.length-1)*COL_GAP;
+   const start=(width-layerWidth)/2;
+   bounds.set(rank,{left:start,right:start+layerWidth});
+   layer.forEach((n,i)=>{n.x=start+i*(CARD_W+COL_GAP);n.y=MARGIN+(rank-minRank)*(CARD_H+ROW_GAP)});
+  }
+  // Route long links outside intervening rows instead of through dog cards.
+  const paths=edges.map((e,i)=>{
+   const p=nodes.get(e.parent_id),c=nodes.get(e.child_id);
+   const from={x:p.x+CARD_W/2,y:p.y+CARD_H};
+   const to={x:c.x+CARD_W/2+(e.role==='sire'?-27:27),y:c.y};
+   let turns=null;
+   if(c.rank-p.rank>1){
+    const middle=ranks.filter(r=>r>p.rank&&r<c.rank).map(r=>bounds.get(r));
+    if(middle.length){
+     const left=Math.min(...middle.map(b=>b.left))-18-(i%4)*7;
+     const right=Math.max(...middle.map(b=>b.right))+18+(i%4)*7;
+     const lane=Math.abs(from.x-left)+Math.abs(to.x-left)<=Math.abs(from.x-right)+Math.abs(to.x-right)?left:right;
+     turns=[{x:from.x,y:from.y+30},{x:lane,y:from.y+30},{x:lane,y:to.y-30},{x:to.x,y:to.y-30}];
+    }
+   }
+   return {...e,from,to,turns};
+  });
+  return {nodes,root,paths,width,height};
+ }
+
+ function parse(hash){
+  const [route,query='']=hash.split('?');
+  const raw=route.split('/')[1]||'',id=Number(raw);
+  const params=new URLSearchParams(query);
+  function depth(key,fallback){
+   const value=params.get(key);
+   if(value===null||!/^[0-9]+$/.test(value))return fallback;
+   const n=Number(value);
+   return Number.isInteger(n)&&n>=0&&n<=100?n:fallback;
+  }
+  return {id:/^[1-9][0-9]*$/.test(raw)&&Number.isSafeInteger(id)?id:0,up:depth('up',selectedUp),down:depth('down',selectedDown)};
+ }
+ function href(id,up=selectedUp,down=selectedDown){
+  return '#pedigree/'+Number(id)+'?up='+Number(up)+'&down='+Number(down);
+ }
+ function page(hash){
+  const p=parse(hash);
+  if(!p.id)return pageHead('Pedigree visualization','Choose an indexed dog to explore its ancestors and offspring.')+
+   '<div class="panel"><form id="pedigree-search-form" class="toolbar"><input id="pedigree-search" type="search" aria-label="Search dogs" placeholder="Search name or registration number"><button class="secondary" type="submit">Search</button></form><div id="pedigree-dogs"></div></div>';
+  return pageHead('Pedigree visualization','Explore the indexed family graph. Each dog appears only once.','<a class="secondary" href="#pedigree">Choose another dog</a>')+
+   '<div class="panel pedigree-panel"><form id="pedigree-generation-form" class="pedigree-generation-form"><div><label for="pedigree-up">Ancestor generations ↑</label><input id="pedigree-up" type="number" min="0" max="100" step="1" required value="'+p.up+'"></div><div><label for="pedigree-down">Offspring generations ↓</label><input id="pedigree-down" type="number" min="0" max="100" step="1" required value="'+p.down+'"></div><button class="primary" type="submit">Update pedigree</button></form>'+
+   '<div id="pedigree-summary" class="pedigree-summary"></div><div id="pedigree-graph-result">'+empty('Loading pedigree…')+'</div></div>';
+ }
+
+ function makeEl(tag,cls,text){
+  const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;
+ }
+
+ function drawGraph(container,data,p){
+  const graph=layoutGraph(data),root=graph.root;
+  const controls=makeEl('div','pedigree-controls');
+  const legend=makeEl('div','pedigree-legend');
+  for(const [cls,label] of [['sire','Sire → offspring'],['dam','Dam → offspring'],['selected','Selected dog']]){
+   const item=makeEl('span','pedigree-legend-item');item.append(makeEl('i',cls),document.createTextNode(label));legend.append(item);
+  }
+  const tools=makeEl('div','actions');
+  const zoomLabel=makeEl('span','help');
+  const button=(label,action)=>{const b=makeEl('button','secondary',label);b.type='button';b.addEventListener('click',action);tools.append(b);return b};
+  controls.append(legend,tools);
+  const frame=makeEl('div','pedigree-frame');
+  const canvas=makeEl('canvas','pedigree-edges');canvas.setAttribute('aria-hidden','true');
+  const viewport=makeEl('div','pedigree-viewport');viewport.tabIndex=0;
+  viewport.setAttribute('aria-label','Scrollable pedigree graph. Use the arrow keys to scroll.');
+  const stage=makeEl('div','pedigree-stage');
+  const layer=makeEl('div','pedigree-layer');
+  layer.style.width=graph.width+'px';layer.style.height=graph.height+'px';
+  stage.append(layer);viewport.append(stage);frame.append(canvas,viewport);
+  const cards=new Map();
+  let active=null,scale=1,raf=0,stopped=false,drag=null,originX=0,originY=0;
+  function alignStage(){
+   originX=Math.max(0,Math.floor((viewport.clientWidth-Math.ceil(graph.width*scale))/2));
+   originY=Math.max(0,Math.floor((viewport.clientHeight-Math.ceil(graph.height*scale))/2));
+   stage.style.marginLeft=originX+'px';stage.style.marginTop=originY+'px';
+  }
+  function paint(){
+   raf=0;if(stopped)return;
+   const w=viewport.clientWidth,h=viewport.clientHeight,dpr=Math.min(window.devicePixelRatio||1,2);
+   if(!w||!h)return;
+   const cw=Math.round(w*dpr),ch=Math.round(h*dpr);
+   if(canvas.width!==cw||canvas.height!==ch){canvas.width=cw;canvas.height=ch;canvas.style.width=w+'px';canvas.style.height=h+'px'}
+   const ctx=canvas.getContext('2d');if(!ctx)return;
+   ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
+   alignStage();ctx.translate(originX-viewport.scrollLeft,originY-viewport.scrollTop);ctx.scale(scale,scale);
+   // Draw ordinary edges first and highlighted edges last.
+   function edge(e,highlight){
+    const relevant=active===null||highlight;
+    ctx.globalAlpha=relevant?1:.13;
+    ctx.strokeStyle=e.role==='sire'?'#47799c':'#a85632';ctx.fillStyle=ctx.strokeStyle;
+    ctx.lineWidth=(highlight?3:1.75)/Math.max(scale,.30);ctx.setLineDash(e.role==='dam'?[8,5]:[]);
+    ctx.beginPath();ctx.moveTo(e.from.x,e.from.y);
+    if(e.turns){for(const t of e.turns)ctx.lineTo(t.x,t.y);ctx.lineTo(e.to.x,e.to.y)}
+    else{const middle=(e.from.y+e.to.y)/2;ctx.bezierCurveTo(e.from.x,middle,e.to.x,middle,e.to.x,e.to.y)}
+    ctx.stroke();ctx.setLineDash([]);
+    const arrow=8/Math.max(scale,.5);ctx.beginPath();ctx.moveTo(e.to.x,e.to.y);ctx.lineTo(e.to.x-arrow*.65,e.to.y-arrow);ctx.lineTo(e.to.x+arrow*.65,e.to.y-arrow);ctx.closePath();ctx.fill();
+   }
+   for(const e of graph.paths)if(e.parent_id!==active&&e.child_id!==active)edge(e,false);
+   if(active!==null)for(const e of graph.paths)if(e.parent_id===active||e.child_id===active)edge(e,true);
+   ctx.globalAlpha=1;
+  }
+  function schedule(){if(!stopped&&!raf)raf=window.requestAnimationFrame(paint)}
+  function highlight(id){
+   active=id;const related=new Set(id===null?[]:[id]);
+   if(id!==null)for(const e of graph.paths){if(e.parent_id===id)related.add(e.child_id);if(e.child_id===id)related.add(e.parent_id)}
+   for(const [key,card] of cards)card.classList.toggle('pedigree-dimmed',id!==null&&!related.has(key));
+   schedule();
+  }
+  for(const n of graph.nodes.values()){
+   const isRoot=n.id===root.id,card=makeEl('div','pedigree-node'+(isRoot?' selected':''));
+   card.style.left=n.x+'px';card.style.top=n.y+'px';card.style.width=CARD_W+'px';card.style.height=CARD_H+'px';
+   const label=isRoot?'Selected dog':n.ancestor_depth?'Ancestor · '+n.ancestor_depth+' gen.':'Offspring · '+n.offspring_depth+' gen.';
+   const name=makeEl('a','pedigree-name',n.name);
+   name.href='#dog/'+Number(n.id);name.title=n.name+' — open dog details';
+   const meta=makeEl('div','pedigree-meta',(n.sex==='M'?'Male':n.sex==='F'?'Female':'Unknown sex')+' · '+(n.dob||'Unknown birth date'));
+   const top=makeEl('div','pedigree-node-top');top.append(makeEl('span','',label));
+   if(!isRoot){const focus=makeEl('a','pedigree-recenter','◎');focus.href=href(n.id,p.up,p.down);focus.title='Center pedigree on '+n.name;focus.setAttribute('aria-label',focus.title);top.append(focus)}
+   card.append(top,name,meta);
+   card.addEventListener('pointerenter',()=>highlight(n.id));card.addEventListener('pointerleave',()=>{if(!card.contains(document.activeElement))highlight(null)});
+   card.addEventListener('focusin',()=>highlight(n.id));card.addEventListener('focusout',ev=>{if(!card.contains(ev.relatedTarget))highlight(null)});
+   layer.append(card);cards.set(n.id,card);
+  }
+  function setZoom(value,center){
+   const old=scale;
+   const focus=center||{x:(viewport.scrollLeft+viewport.clientWidth/2-originX)/old,y:(viewport.scrollTop+viewport.clientHeight/2-originY)/old};
+   scale=Math.max(.005,Math.min(2,value));
+   stage.style.width=Math.ceil(graph.width*scale)+'px';stage.style.height=Math.ceil(graph.height*scale)+'px';
+   layer.style.transform='scale('+scale+')';alignStage();
+   zoomLabel.textContent=Math.round(scale*1000)/10+'%';
+   viewport.scrollLeft=focus.x*scale+originX-viewport.clientWidth/2;viewport.scrollTop=focus.y*scale+originY-viewport.clientHeight/2;
+   schedule();
+  }
+  function fit(){
+   setZoom(Math.min(1,(viewport.clientWidth-12)/graph.width,(viewport.clientHeight-12)/graph.height),{x:graph.width/2,y:graph.height/2});
+  }
+  function centerRoot(){setZoom(1,{x:root.x+CARD_W/2,y:root.y+CARD_H/2})}
+  button('−',()=>setZoom(scale/1.25)).setAttribute('aria-label','Zoom out');tools.append(zoomLabel);
+  button('+',()=>setZoom(scale*1.25)).setAttribute('aria-label','Zoom in');
+  button('Fit all',fit);button('Center dog',centerRoot);
+  viewport.addEventListener('scroll',schedule,{passive:true});
+  // Mouse drag pans the background; touch users can scroll natively.
+  viewport.addEventListener('pointerdown',ev=>{
+   if(ev.pointerType!=='mouse'||ev.button!==0||ev.target.closest('.pedigree-node'))return;
+   drag={x:ev.clientX,y:ev.clientY,left:viewport.scrollLeft,top:viewport.scrollTop};
+   viewport.setPointerCapture(ev.pointerId);viewport.classList.add('dragging');ev.preventDefault();
+  });
+  viewport.addEventListener('pointermove',ev=>{if(drag){viewport.scrollLeft=drag.left+drag.x-ev.clientX;viewport.scrollTop=drag.top+drag.y-ev.clientY}});
+  for(const event of ['pointerup','pointercancel','lostpointercapture'])viewport.addEventListener(event,()=>{drag=null;viewport.classList.remove('dragging')});
+  container.replaceChildren(controls,frame,makeEl('p','help','Scroll or drag the background to pan. Select a dog name for details; use ◎ to center the graph on that dog. Hover or focus a dog to highlight its direct connections.'));
+  const observer=new ResizeObserver(schedule);observer.observe(viewport);
+  const initial=Math.min(1,(viewport.clientWidth-12)/graph.width,(viewport.clientHeight-12)/graph.height);
+  if(initial>=.65)fit();else setZoom(.85,{x:root.x+CARD_W/2,y:root.y+CARD_H/2});
+  return ()=>{stopped=true;observer.disconnect();if(raf)window.cancelAnimationFrame(raf)};
+ }
+
+ async function mount(hash,token){
+  const p=parse(hash);
+  if(!p.id){
+   const form=$('#pedigree-search-form'),field=$('#pedigree-search'),results=$('#pedigree-dogs');
+   let request=0;
+   async function load(pageNumber){
+    const seq=++request;
+    try{
+     const q=new URLSearchParams({q:field.value,page:String(pageNumber),page_size:'25'});
+     const result=await api('dogs?'+q);if(token!==viewToken||seq!==request)return;
+     results.replaceChildren();
+     const listing=makeEl('div','pedigree-picker');
+     for(const d of result.items){
+      const a=makeEl('a','pedigree-picker-item');a.href=href(d.id);
+      a.append(makeEl('strong','',d.name),makeEl('small','help',(d.dob||'Unknown birth date')+' · '+(d.sex==='M'?'Male':d.sex==='F'?'Female':'Unknown sex')));listing.append(a);
+     }
+     if(!result.items.length)listing.append(makeEl('p','empty','No matching dogs.'));
+     const pager=makeEl('div','pagination'),count=makeEl('span','',result.total+' matching dogs · Page '+result.page+' of '+result.total_pages),actions=makeEl('div','actions');
+     for(const [label,n,disabled] of [['Previous',result.page-1,result.page<=1],['Next',result.page+1,result.page>=result.total_pages]]){
+      const b=makeEl('button','secondary',label);b.type='button';b.disabled=disabled;b.addEventListener('click',()=>load(n));actions.append(b);
+     }
+     pager.append(count,actions);results.append(listing,pager);
+    }catch(e){if(token===viewToken&&seq===request)results.textContent=e.message}
+   }
+   form.addEventListener('submit',ev=>{ev.preventDefault();load(1)});await load(1);return;
+  }
+  selectedUp=p.up;selectedDown=p.down;
+  $('#pedigree-generation-form').addEventListener('submit',ev=>{
+   ev.preventDefault();
+   const up=Number($('#pedigree-up').value),down=Number($('#pedigree-down').value);
+   if(!Number.isInteger(up)||up<0||up>100||!Number.isInteger(down)||down<0||down>100)return;
+   selectedUp=up;selectedDown=down;
+   const target=href(p.id,up,down);
+   if(location.hash===target)render();else location.hash=target;
+  });
+  try{
+   const data=await api('dogs/'+p.id+'/pedigree?up='+p.up+'&down='+p.down);
+   if(token!==viewToken)return;
+   const root=data.nodes.find(n=>n.id===data.root_id),summary=$('#pedigree-summary');
+   const d=makeEl('a','link',root.name);d.href='#dog/'+Number(root.id);
+   summary.append(d,makeEl('span','help',data.nodes.length+' unique dogs · '+data.edges.length+' parent-child connections · '+data.nodes.filter(n=>n.ancestor_depth).length+' ancestors · '+data.nodes.filter(n=>n.offspring_depth).length+' offspring'));
+   cleanup=drawGraph($('#pedigree-graph-result'),data,p);
+  }catch(e){if(token===viewToken)$('#pedigree-graph-result').textContent=e.message}
+ }
+ function dispose(){if(cleanup){cleanup();cleanup=null}}
+ return {layoutGraph,page,mount,dispose,href};
+})();

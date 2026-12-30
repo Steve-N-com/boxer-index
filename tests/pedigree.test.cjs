@@ -1,0 +1,56 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const test = require('node:test');
+const src = fs.readFileSync(path.join(__dirname,'../web/pedigree.js'),'utf8');
+const context = vm.createContext({URLSearchParams});
+vm.runInContext(src,context);
+const layout = vm.runInContext('pedigree.layoutGraph',context);
+const fixture = {
+  root_id:1,
+  nodes:[
+    {id:1,name:'Selected'},
+    {id:2,name:'Sire',ancestor_depth:1},
+    {id:3,name:'Dam',ancestor_depth:1},
+    {id:4,name:'Shared',ancestor_depth:2},
+    {id:5,name:'Granddam',ancestor_depth:2},
+    {id:6,name:'Granddam',ancestor_depth:2},
+    {id:7,name:'Son',offspring_depth:1},
+    {id:8,name:'Daughter',offspring_depth:1},
+    {id:9,name:'Shared descendant',offspring_depth:2},
+    {id:10,name:'Grandchild',offspring_depth:2},
+  ],
+  edges:[[2,1,'sire'],[3,1,'dam'],[2,3,'sire'],[5,3,'dam'],[4,2,'sire'],[6,2,'dam'],[4,5,'sire'],[1,7,'sire'],[1,8,'sire'],[7,9,'sire'],[8,9,'dam'],[7,10,'sire']].map(([parent_id,child_id,role])=>({parent_id,child_id,role}))
+};
+test('shared dogs appear exactly once and every connection points down',()=>{
+  const graph=layout(fixture);
+  assert.equal(graph.nodes.size,10);
+  assert.equal(graph.paths.length,12);
+  assert.equal(graph.root.rank,0);
+  assert.equal(graph.nodes.get(2).rank,-2);
+  assert.equal(graph.nodes.get(4).rank,-3);
+  assert.ok(graph.paths.some(e=>e.turns));
+  for(const e of graph.paths){
+    assert.ok(graph.nodes.get(e.parent_id).rank<graph.nodes.get(e.child_id).rank);
+    assert.ok(e.from.y<e.to.y);
+  }
+  for(const n of graph.nodes.values()){
+    assert.ok(n.x>=0&&n.y>=0&&n.x+224<=graph.width&&n.y+100<=graph.height);
+    for(const other of graph.nodes.values()){
+      if(n.id!==other.id&&n.rank===other.rank)assert.ok(Math.abs(n.x-other.x)>=224);
+    }
+  }
+});
+test('single dog fits without phantom relatives',()=>{
+  const graph=layout({root_id:1,nodes:[{id:1,name:'Only dog'}],edges:[]});
+  assert.equal(graph.nodes.size,1);
+  assert.equal(graph.paths.length,0);
+  assert.equal(graph.root.rank,0);
+});
+test('cycles fail clearly rather than repeating dogs',()=>{
+  assert.throws(()=>layout({...fixture,edges:[...fixture.edges,{parent_id:1,child_id:2,role:'sire'}]}),/circular parent relationship/);
+});
+test('generation selections are included in re-centered links',()=>{
+  assert.equal(vm.runInContext('pedigree.href(14,0,9)',context),'#pedigree/14?up=0&down=9');
+});
