@@ -69,6 +69,14 @@ func TestAFBoxerParsingAndSelection(t *testing.T) {
 	if _,e=afLitterRecords(afDoc(t,"<html>login required</html>"),"");e==nil {t.Fatal("unrecognised page accepted")}
 }
 
+func TestAFBoxerParentOnlyEvidence(t *testing.T) {
+	matings,e:=afLitterRecords(afDoc(t,afMatingFixture),afOrigin+afLitters+"?type=saillie")
+	if e!=nil {t.Fatal(e)}
+	children:=map[string][]Sourced{}
+	found,e:=afSelect(Dog{Name:"Exemple du Parc",Registrations:[]Ref{{Registry:"LOF",Registration:"123456"}}},nil,matings,children,true)
+	if e!=nil || len(found)!=1 || len(children[found[0].Record.ID])!=1 {t.Fatalf("parent-only evidence=%+v children=%+v err=%v",found,children,e)}
+}
+
 func TestAFBoxerConflictingParents(t *testing.T) {
 	a:=*afRef("EXEMPLE DU PARC LOF 123456","M",false)
 	records:=[]Record{{Ref:a,Sire:&Ref{Name:"Example A",Sex:"M"}},{Ref:a,Sire:&Ref{Name:"Example B",Sex:"M"}}}

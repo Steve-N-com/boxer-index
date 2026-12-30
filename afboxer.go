@@ -258,9 +258,20 @@ func afMatch(d Dog, r Record, ids map[string]map[string]bool) (Record, bool, boo
 }
 
 func afSelect(d Dog, ids map[string]map[string]bool, all []Record, children map[string][]Sourced, complete bool) ([]Sourced,error) {
+	// A numbered parent explicitly named in a litter may itself be the
+	// requested dog, even when it is absent from the current stud list.
+	// Keep only numbered refs; names alone cannot serve as source anchors.
+	records := append([]Record(nil), all...)
+	for _, r := range all {
+		for _, p := range []*Ref{r.Sire, r.Dam} {
+			if p != nil && p.ID != "" {
+				records = append(records, Record{Ref: *p, URL: r.URL})
+			}
+		}
+	}
 	byID:=map[string]Record{}
 	bad:=map[string]bool{}
-	for _,r:=range all {
+	for _,r:=range records {
 		if old,ok:=byID[r.ID];ok {
 			merged,e:=afMerge(old,r)
 			if e!=nil { bad[r.ID]=true;continue }
