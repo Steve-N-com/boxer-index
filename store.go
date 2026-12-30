@@ -204,6 +204,9 @@ func setParent(ctx context.Context, tx *sql.Tx, child, parent int64, role, sourc
 		reason = "invalid parent relationship"
 	}
 	if old != nil && *old != parent {
+		reviewed,err:=rejectedParentID(ctx,tx,child,*old,parent,role)
+		if err!=nil{return err}
+		if reviewed{return errConflict}
 		reason = "conflicting " + role
 	}
 	if role == "sire" && parentDog.Sex == "F" || role == "dam" && parentDog.Sex == "M" {
@@ -260,6 +263,9 @@ func addParent(ctx context.Context, tx *sql.Tx, child int64, ref *Ref, role, sou
 		if normalize(p.Name) == normalize(r.Name) && compatible(p, r) {
 			preferred = p.ID
 		} else {
+			reviewed,err:=rejectedParentReport(ctx,tx,child,*old,role,source,r)
+			if err!=nil{return 0,err}
+			if reviewed{return 0,nil}
 			if e = conflict(ctx, tx, child, source, sid, "conflicting "+role, r); e != nil {
 				return 0, e
 			}

@@ -150,6 +150,16 @@ func evidenceFor(ctx context.Context,q querier,source,sid string,r Record) (revi
  }
  return v,rows.Err()
 }
+func rejectedParentReport(ctx context.Context,q querier,child,current int64,role,source string,r Ref)(bool,error){
+ ids,e:=idsFor(ctx,q,`SELECT dog_id FROM observations WHERE source=$1 AND source_id=$2 AND $2<>'' UNION SELECT dog_id FROM registrations WHERE registry=$3 AND number=$4 AND $3<>'' AND $4<>''`,source,r.ID,normalize(r.Registry),normalize(r.Registration))
+ if e!=nil||len(ids)!=1{return false,e}
+ return rejectedParentID(ctx,q,child,current,ids[0],role)
+}
+func rejectedParentID(ctx context.Context,q querier,child,current,reported int64,role string)(bool,error){
+ var found bool
+ e:=q.QueryRowContext(ctx,"SELECT EXISTS(SELECT 1 FROM conflict_value_decisions WHERE dog_id=$1 AND field=$2 AND accepted=$3 AND rejected=$4)",child,role,fmt.Sprint(current),fmt.Sprint(reported)).Scan(&found)
+ return found,e
+}
 func parentID(d Dog,field string)*int64 {if field=="sire"{return d.SireID};return d.DamID}
 func parentRef(r Record,field string)*Ref {if field=="sire"{return r.Sire};return r.Dam}
 
@@ -193,7 +203,7 @@ func prepareReview(ctx context.Context,q querier,c *reviewItem) error {
   c.Incoming=recordValue(c.record,c.Field)
   c.currentKey,c.incomingKey=c.Current,c.Incoming
   c.CanAccept,e=reviewAnchor(ctx,q,d.ID,c.Source,c.ref);if e!=nil{return e}
-  c.CanAccept=c.CanAccept && c.Incoming!="" && c.Current!="" && !equivalentValue(c.Field,c.Current,c.Incoming) && validRef(c.ref)==nil
+  c.CanAccept=c.CanAccept && c.ref.ID==c.SourceID && c.Incoming!="" && c.Current!="" && !equivalentValue(c.Field,c.Current,c.Incoming) && validRef(c.ref)==nil
   if c.Field=="registration"{
    var linked bool
    e=q.QueryRowContext(ctx,"SELECT EXISTS(SELECT 1 FROM observations WHERE source=$1 AND source_id=$2 AND dog_id=$3)",c.Source,c.SourceID,d.ID).Scan(&linked)
@@ -210,7 +220,8 @@ func prepareReview(ctx context.Context,q querier,c *reviewItem) error {
    value:=recordValue(o.r,c.Field)
    agrees:=value!=""&&equivalentValue(c.Field,value,c.currentKey)
    if c.Field=="registration"{agrees=agrees&&normalize(o.r.Registry)==normalize(c.ref.Registry)}
-   if parent.ID!=0{p:=parentRef(o.r,c.Field);agrees=p!=nil&&(identityMatch(parent,*p)||normalize(parent.Name)==normalize(p.Name)&&compatible(parent,*p))}
+   if parent.ID!=0{p:=parentRef(o.r,c.Field);agrees=p!=nil&&(identityMatch(parent,*p)||normalize(parent.Name)==normalize(p.Name)&&compatible(parent,*p))
+    if agrees{for _,reg:=range parent.Registrations{if reg.Registry==normalize(p.Registry)&&reg.NumberDifferent(*p){agrees=false}}}}
    if agrees {v,e:=evidenceFor(ctx,q,o.source,o.id,o.r);if e!=nil{return e};c.CurrentSources=append(c.CurrentSources,v)}
   }
   if len(c.CurrentSources)==0 {c.CurrentSources=[]reviewEvidence{{Source:"Indexed value (original source not recorded)"}}}
@@ -284,9 +295,24 @@ func applyReview(ctx context.Context,tx *sql.Tx,c reviewItem) error{
   s:=Sourced{Source:c.Source,Record:Record{Ref:Ref{ID:c.SourceID}}}
   if len(c.IncomingSources)>0{s.Record.URL=c.IncomingSources[0].URL;s.Filenames=c.IncomingSources[0].Files}
   if e=saveSourceLocations(ctx,tx,id,s,c.Field);e!=nil{return e}
+  if old:=parentID(d,c.Field);old!=nil&&*old!=id{
+   _,e=tx.ExecContext(ctx,"INSERT INTO conflict_value_decisions(dog_id,field,accepted,rejected) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",d.ID,c.Field,fmt.Sprint(id),fmt.Sprint(*old))
+   if e!=nil{return e}
+  }
  default:return errReviewInvalid
  }
- return e
+ if e!=nil{return e}
+ if c.Field!="sire"&&c.Field!="dam"{
+  // Preserve the actual report, including unselected fields. Do not copy
+  // those other fields to the canonical dog.
+  _,e=tx.ExecContext(ctx,`INSERT INTO observations(source,source_id,dog_id,payload) VALUES($1,$2,$3,$4)
+    ON CONFLICT(source,source_id) DO UPDATE SET payload=EXCLUDED.payload,observed_at=now() WHERE observations.dog_id=EXCLUDED.dog_id`,c.Source,c.SourceID,d.ID,string(c.Payload))
+  if e!=nil{return e}
+  s:=Sourced{Source:c.Source,Record:c.record}
+  if len(c.IncomingSources)>0{s.Record.URL=c.IncomingSources[0].URL;s.Filenames=c.IncomingSources[0].Files}
+  if e=saveSourceLocations(ctx,tx,d.ID,s,"record");e!=nil{return e}
+ }
+ return nil
 }
 
 func (a App) resolveReview(w http.ResponseWriter,r *http.Request){

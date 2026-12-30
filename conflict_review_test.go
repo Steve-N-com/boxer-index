@@ -49,10 +49,13 @@ func TestConflictReviewIntegration(t *testing.T){
  // Rejected field evidence must not recreate a review or overwrite the chosen value.
  tx,e=db.BeginTx(ctx,nil);must(e)
  _,e=storeRecord(ctx,tx,"first",a,dog);must(e)
+ _,e=addParent(ctx,tx,dog,a.Sire,"sire","first",a.ID);must(e)
  must(tx.Commit())
  var count int
  must(db.QueryRow("SELECT count(*) FROM conflicts WHERE dog_id=$1 AND reason='conflicting colour' AND NOT resolved",dog).Scan(&count))
  if count!=0{t.Fatal("reviewed value reopened")}
+ must(db.QueryRow("SELECT count(*) FROM conflicts WHERE dog_id=$1 AND reason='conflicting sire' AND NOT resolved",dog).Scan(&count))
+ if count!=0{t.Fatal("previous parent report reopened")}
  d,e=dogByID(ctx,db,dog);must(e);if d.Colour!="Brindle"{t.Fatal(d)}
  // A source proposing a date that would be earlier than an existing sire must fail.
  b.DOB="2015-01-01"
