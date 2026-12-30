@@ -282,6 +282,8 @@ func matches(d Dog, r Ref, source string, ids map[string]map[string]bool) bool {
 	if r.ID != "" && ids[source][r.ID] {
 		return true
 	}
+	// Both UK clubs publish the same linked Northern show-dog ID.
+	if other:=ukOtherSource(source);other!=""&&strings.HasPrefix(r.ID,"dog:")&&ids[other][r.ID]&&sameName(d,r){return true}
 	return identityMatch(d, r)
 }
 func sameName(d Dog, r Ref) bool { return normalize(d.Name) == normalize(r.Name) && compatible(d, r) }
@@ -312,6 +314,13 @@ func exactCandidates(d Dog, records []Sourced, ids map[string]map[string]bool) (
 		}
 	}
 	if len(selected) > 0 {
+		// A second UK source with the same independently published profile
+		// link corroborates the selected identity even without a date.
+		for _,w:=range weak{
+			for _,a:=range selected{
+				if sharedUKProfile(a,w){selected=append(selected,w);break}
+			}
+		}
 		return selected, contradiction
 	}
 	// A name-only seed can resolve a unique candidate, or multiple records
@@ -325,7 +334,7 @@ func exactCandidates(d Dog, records []Sourced, ids map[string]map[string]bool) (
 			for i := range weak {
 				for k := i + 1; k < len(weak); k++ {
 					a, b := weak[i].Record.Ref, weak[k].Record.Ref
-					if !refsAgree(a, b) {
+					if !refsAgree(a, b) && !sharedUKProfile(weak[i],weak[k]) {
 						return nil, true
 					}
 				}

@@ -46,6 +46,10 @@ var registryDirectory = []RegistryInfo{
 	{ID: cdfSource, Name: "Chiens de France", URL: cdfOrigin+cdfDirectory, Capability: "Experimental name search, known profile URLs and direct parents; permission required; no verified offspring listing", TermsURL: cdfOrigin+"/legal"},
 	{ID: sccSource, Name: "Centrale Canine — LOF Select", URL: sccOrigin+sccSearchPath, Capability: "Experimental Chromium name/LOF search, direct parents and descendants; permission required; live interface unverified"},
 	{ID: afSource, Name: "Association Française du Boxer (AFBoxer)", URL: afOrigin, Capability: "Experimental public stud and litter name/LOF matching, direct parents and identifiable offspring; permission required"},
+	{ID: ibcSource, Name: "Internationaler Boxer-Club (Germany)", URL: ibcOrigin+ibcStuds, Capability: "Public stud catalogue, name/explicit registration matching, direct parents and breeding-list mentions; permission required"},
+	{ID: munichSource, Name: "Boxer-Klub München — public offers", URL: munichOrigin+munichOffers, Capability: "Current puppy offer parent-name evidence; experimental, permission required"},
+	{ID: northernSource, Name: "Northern Boxer Club — UK CC Records", URL: northernOrigin+northernPath, Capability: "Chromium name search, linked parents and identifiable show-record offspring; permission required"},
+	{ID: councilSource, Name: "UK Boxer Breed Council — Heart List", URL: councilOrigin+councilPath, Capability: "Chromium name search and linked dog identities; supplementary source, permission required"},
 }
 
 type PublicRegistry struct {
@@ -96,6 +100,18 @@ func configureRegistries(db *sql.DB, pacing sourcePacing, value string) ([]*Publ
 				return nil, nil, errors.New("AFBoxer automated retrieval requires permission; set AFBOXER_AUTHORISED=true only after obtaining it")
 			}
 			index, origin, gateID = 11, afOrigin, 8
+		case ibcSource:
+			if os.Getenv("IBC_AUTHORISED")!="true"{return nil,nil,errors.New("IBC automated retrieval requires permission; set IBC_AUTHORISED=true only after obtaining it")}
+			index,origin,gateID=12,ibcOrigin,9
+		case munichSource:
+			if os.Getenv("BOXER_KLUB_MUENCHEN_AUTHORISED")!="true"{return nil,nil,errors.New("Munich automated retrieval requires permission; set BOXER_KLUB_MUENCHEN_AUTHORISED=true only after obtaining it")}
+			index,origin,gateID=13,munichOrigin,10
+		case northernSource:
+			if os.Getenv("NORTHERN_BOXER_CLUB_AUTHORISED")!="true"{return nil,nil,errors.New("Northern Boxer Club automated retrieval requires permission; set NORTHERN_BOXER_CLUB_AUTHORISED=true only after obtaining it")}
+			index,origin,gateID=14,northernOrigin,11
+		case councilSource:
+			if os.Getenv("UK_BOXER_BREED_COUNCIL_AUTHORISED")!="true"{return nil,nil,errors.New("UK Boxer Breed Council automated retrieval requires permission; set UK_BOXER_BREED_COUNCIL_AUTHORISED=true only after obtaining it")}
+			index,origin,gateID=15,councilOrigin,12
 		default:
 			return nil, nil, fmt.Errorf("unsupported PUBLIC_REGISTRIES entry %q", id)
 		}
@@ -444,6 +460,11 @@ func (s *PublicRegistry) lookup(ctx context.Context, d Dog, ids map[string]map[s
 	}
 	if s.Info.ID == afSource {
 		return s.afLookup(ctx, d, ids, children)
+	}
+	switch s.Info.ID {
+	case ibcSource:return s.ibcLookup(ctx,d,ids,children)
+	case munichSource:return s.munichLookup(ctx,d,ids,children)
+	case northernSource,councilSource:return s.ukLookup(ctx,d,ids,children)
 	}
 	var candidates []string
 	for id := range ids[s.Info.ID] {
