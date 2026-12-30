@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -35,7 +35,7 @@ func secret(k string) string {
 	if path := os.Getenv(k + "_FILE"); path != "" {
 		b, e := os.ReadFile(path)
 		if e != nil {
-			log.Fatalf("read %s_FILE: %v", k, e)
+			fatalLog("read "+k+"_FILE",e)
 		}
 		return strings.TrimRight(string(b), "\r\n")
 	}
@@ -67,7 +67,7 @@ func (a App) fail(w http.ResponseWriter, e error) {
 		problem(w, 409, "Conflicting identity: use a verified registration or review existing dogs")
 		return
 	}
-	log.Printf("request failed: %v", e)
+	slog.Error("database request failed", "error", safeLogError(e))
 	problem(w, 500, "Database operation failed; check application logs")
 }
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -101,6 +101,7 @@ func (a App) middleware(next http.Handler) http.Handler {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 		if r.URL.Path == "/healthz" {
 			if e := a.DB.PingContext(r.Context()); e != nil {
+				slog.Error("database health check failed", "error", safeLogError(e))
 				http.Error(w, "unavailable", 503)
 				return
 			}
@@ -139,7 +140,7 @@ func (a App) routes() http.Handler {
 	m.HandleFunc("POST /api/import", a.importFile)
 	f, _ := fs.Sub(assets, "web")
 	m.Handle("GET /", http.FileServer(http.FS(f)))
-	return a.middleware(m)
+	return requestLogging(a.middleware(m))
 }
 func (a App) status(w http.ResponseWriter, r *http.Request) {
 	var dogs, roots, queued, running, failed, conflicts, catalogue int
@@ -394,6 +395,7 @@ func (a App) saveRoot(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, e)
 		return
 	}
+	slog.Info("indexing root saved", "dog_id", in.Root.DogID, "enabled", in.Root.Enabled, "ancestors", in.Root.Ancestors, "ancestor_limit", in.Root.AncestorLimit, "offspring", in.Root.Offspring, "offspring_limit", in.Root.OffspringLimit, "refresh_hours", in.Root.RefreshHours)
 	writeJSON(w, 200, map[string]any{"dog_id": in.Root.DogID})
 }
 func (a App) refresh(w http.ResponseWriter, r *http.Request) {
@@ -429,6 +431,7 @@ func (a App) refresh(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, e)
 		return
 	}
+	slog.Info("manual indexing refresh queued", "dog_id", id)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 func (a App) jobs(w http.ResponseWriter, r *http.Request) {
@@ -493,6 +496,7 @@ func (a App) ack(w http.ResponseWriter, r *http.Request) {
 		problem(w, 404, "Conflict not found")
 		return
 	}
+	slog.Info("identity conflict acknowledged", "conflict_id", id)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 func (a App) sources(w http.ResponseWriter, r *http.Request) {
@@ -576,37 +580,43 @@ func (a App) importFile(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, e)
 		return
 	}
+	slog.Info("catalogue import committed", "records", len(records), "format", in.Format)
 	writeJSON(w, 200, map[string]int{"count": len(records)})
 }
 func main() {
+	service := "app"
+	if len(os.Args) == 2 && os.Args[1] == "registry-browser" { service = "registry-browser" }
+	if e := configureLogging(service, os.Getenv("LOG_LEVEL"), os.Stdout); e != nil { fatalLog("service startup failed",e) }
+	slog.Info("service starting", "log_level", env("LOG_LEVEL", "INFO"))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if len(os.Args) == 2 && os.Args[1] == "registry-browser" {
 		if e := serveRegistryBrowser(ctx); e != nil {
-			log.Fatal(e)
+			fatalLog("service startup failed",e)
 		}
 		return
 	}
 	dsn, e := databaseDSN()
 	if e != nil {
-		log.Fatal(e)
+		fatalLog("service startup failed",e)
 	}
 	pass := secret("APP_PASSWORD")
 	if len(pass) < 12 {
-		log.Fatal("APP_PASSWORD (at least 12 characters) or APP_PASSWORD_FILE is required")
+		fatalLog("APP_PASSWORD (at least 12 characters) or APP_PASSWORD_FILE is required",nil)
 	}
 	auth, e := newPasswordVerifier(pass)
 	if e != nil {
-		log.Fatalf("initialize password verifier: %v", e)
+		fatalLog("initialize password verifier",e)
 	}
 	pass = "" // The application retains the derived verifier, not the configured password.
 	db, e := sql.Open("postgres", dsn)
 	if e != nil {
-		log.Fatal(e)
+		fatalLog("service startup failed",e)
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(12)
 	db.SetMaxIdleConns(4)
+	slog.Info("connecting to PostgreSQL")
 	for i := 0; ; i++ {
 		c, cancel := context.WithTimeout(ctx, 3*time.Second)
 		e = db.PingContext(c)
@@ -614,8 +624,9 @@ func main() {
 		if e == nil {
 			break
 		}
+		if i == 0 || (i+1)%10 == 0 { slog.Warn("database not ready", "attempt", i+1, "error", safeLogError(e)) }
 		if i >= 59 || ctx.Err() != nil {
-			log.Fatal("database unavailable")
+			fatalLog("database unavailable",e)
 		}
 		select {
 		case <-ctx.Done():
@@ -623,49 +634,54 @@ func main() {
 		case <-time.After(2 * time.Second):
 		}
 	}
+	slog.Info("database connected; applying schema")
 	tx, e := db.BeginTx(ctx, nil)
 	if e != nil {
-		log.Fatal(e)
+		fatalLog("service startup failed",e)
 	}
 	if e = lock(ctx, tx); e != nil {
-		log.Fatal(e)
+		fatalLog("service startup failed",e)
 	}
 	if _, e = tx.ExecContext(ctx, schema); e != nil {
-		log.Fatal(e)
+		fatalLog("service startup failed",e)
 	}
 	if e = tx.Commit(); e != nil {
-		log.Fatal(e)
+		fatalLog("service startup failed",e)
 	}
+	slog.Info("database schema ready")
 	pacing, e := parseSourcePacing(os.Getenv("SOURCE_API_MIN_DELAY"), os.Getenv("SOURCE_API_MAX_DELAY"))
 	if e != nil {
-		log.Fatal(e)
+		fatalLog("service startup failed",e)
 	}
 	connector := newConnector(os.Getenv("SOURCE_API_URL"), secret("SOURCE_API_TOKEN"))
 	connector.Gate = &sourceGate{DB: db, Pacing: pacing}
-	if connector.Base != "" {
-		log.Printf("Online source pacing: %s to %s between requests", pacing.Min, pacing.Max)
-	}
+	slog.Info("online request pacing configured", "minimum", pacing.Min, "maximum", pacing.Max, "authorised_api_enabled", connector.Base != "")
 	registries, registryInfos, e := configureRegistries(db, pacing, os.Getenv("PUBLIC_REGISTRIES"))
 	if e != nil {
-		log.Fatal(e)
+		fatalLog("service startup failed",e)
 	}
+	for _, registry := range registries { slog.Info("public registry enabled", "source", registry.Info.ID) }
+	slog.Info("public registry configuration ready", "enabled_count", len(registries), "isolated_browser", os.Getenv("DUTCH_BROWSER_ADDR") != "")
 	a := App{Registries: registryInfos, DB: db, User: env("APP_USER", "admin"), Auth: auth, APIEnabled: connector.Base != ""}
 	workerDone := make(chan struct{})
 	go func() { defer close(workerDone); Worker{DB: db, Connector: connector, Registries: registries}.Run(ctx) }()
 	server := &http.Server{Addr: env("LISTEN_ADDR", ":8080"), Handler: a.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 60 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 60 * time.Second}
 	go func() {
-		log.Printf("Boxer Index listening on %s", server.Addr)
+		slog.Info("HTTP server listening", "address", server.Addr)
 		if e := server.ListenAndServe(); e != nil && !errors.Is(e, http.ErrServerClosed) {
-			log.Printf("server: %v", e)
+			slog.Error("HTTP server failed", "error", safeLogError(e))
 			stop()
 		}
 	}()
 	<-ctx.Done()
+	slog.Info("shutdown requested")
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_ = server.Shutdown(shutdown)
+	if e := server.Shutdown(shutdown); e != nil { slog.Error("HTTP shutdown failed", "error", safeLogError(e)) }
 	select {
 	case <-workerDone:
+		slog.Info("service stopped")
 	case <-shutdown.Done():
+		slog.Warn("worker shutdown deadline exceeded")
 	}
 }

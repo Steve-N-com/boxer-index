@@ -329,12 +329,12 @@ func (s *PublicRegistry) sccLookup(ctx context.Context,d Dog,ids map[string]map[
 	}
 	if len(candidates)==0{
 		for _,q:=range sccQueries(d){
-			e=s.browserAction(ctx,func(c context.Context)error{return b.navigateRegistryPage(c,sccSearchPath)})
+			e=s.browserActionNamed(ctx,"open-search",func(c context.Context)error{return b.navigateRegistryPage(c,sccSearchPath)})
 			if e!=nil{return nil,e}
-			e=s.browserAction(ctx,func(c context.Context)error{return b.sccMode(c,q.registration)})
+			e=s.browserActionNamed(ctx,"select-"+searchAction(q.registration),func(c context.Context)error{return b.sccMode(c,q.registration)})
 			if e!=nil{return nil,e}
 			var rows []Ref
-			e=s.browserAction(ctx,func(c context.Context)error{var err error;rows,err=b.sccSubmit(c,q);return err})
+			e=s.browserActionNamed(ctx,searchAction(q.registration),func(c context.Context)error{var err error;rows,err=b.sccSubmit(c,q);return err})
 			if e!=nil{return nil,e}
 			candidates,e=sccCandidates(rows,d,q)
 			if e!=nil{return nil,e}
@@ -345,7 +345,7 @@ func (s *PublicRegistry) sccLookup(ctx context.Context,d Dog,ids map[string]map[
 	var found []Sourced
 	for id:=range candidates{
 		var r Record
-		e=s.browserAction(ctx,func(c context.Context)error{var err error;r,err=b.sccPage(c,id);return err})
+		e=s.browserActionNamed(ctx,"open-profile",func(c context.Context)error{var err error;r,err=b.sccPage(c,id);return err})
 		if e!=nil{return nil,e}
 		if !poCompatible(d,r.Ref){if ids[sccSource][id]||seed==id{return nil,errors.New("LOF Select known profile conflicts with indexed identity")};continue}
 		expected:=candidates[id]
@@ -370,11 +370,11 @@ func (s *PublicRegistry) sccLookup(ctx context.Context,d Dog,ids map[string]map[
 			var current string
 			if e=b.evaluate(ctx,"location.pathname",&current);e!=nil{return found,e}
 			if current!=sccDogPath+item.Record.ID{
-				e=s.browserAction(ctx,func(c context.Context)error{_,err:=b.sccPage(c,item.Record.ID);return err})
+				e=s.browserActionNamed(ctx,"reopen-profile",func(c context.Context)error{_,err:=b.sccPage(c,item.Record.ID);return err})
 				if e!=nil{return found,e}
 			}
 			var doc *html.Node
-			e=s.browserAction(ctx,func(c context.Context)error{var err error;doc,err=b.sccDescendants(c,item.Record.ID);return err})
+			e=s.browserActionNamed(ctx,"open-offspring",func(c context.Context)error{var err error;doc,err=b.sccDescendants(c,item.Record.ID);return err})
 			if e!=nil{return found,e}
 			parent:=item.Record
 			if parent.Sex==""{parent.Sex=d.Sex}

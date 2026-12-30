@@ -111,6 +111,28 @@ docker exec <postgres-container> pg_dump -U boxer -d boxer -Fc > boxer.dump
 
 Use a new/empty database to test restoring the dump with pg_restore. Retain secret values separately. Rotating a database secret also requires changing the PostgreSQL role password; replacing a secret alone does not change a password in an existing volume.
 
+## Operational logging
+
+Both services emit timestamped, levelled, structured key=value logs on standard output, available in Portainer or Docker service logs. The default `INFO` level records application and database startup, enabled sources, indexing root changes, scheduled runs, job IDs/directions, candidate counts, identity/relationship conflicts, public registry requests, Chromium actions, result counts, request gaps/backoffs, errors, and browser process/session lifecycle. Source warnings are logged even if the worker completes using other sources.
+
+Set `LOG_LEVEL=DEBUG` for the application and `REGISTRY_BROWSER_LOG_LEVEL=DEBUG` for the isolated Chromium service in the Compose or Swarm environment, then redeploy. `WARN` and `ERROR` reduce verbosity. DEBUG includes source-gate waits, parent/offspring internal IDs, API reads, HTTP relay metadata and Chromium commands, but not raw CDP payloads or Runtime.evaluate polling. Successful health checks are deliberately quiet. Search values, profile URLs, headers, credentials, imported contents and raw Chromium stderr are not logged. Browser-process sessions use a local session sequence; application events use job, root and internal dog IDs. Chromium performs no external network requests in the isolated service; HTTP relay activity appears in the application log.
+
+For a stack named `boxer-index`:
+
+```sh
+docker service logs --follow --timestamps boxer-index_app
+docker service logs --follow --timestamps boxer-index_registry-browser
+```
+
+For local Compose:
+
+```sh
+docker compose logs -f app registry-browser
+```
+
+Logs are kept by your Docker logging driver; rotate/retain them according to your host logging policy. Logging does not change request delays, indexing limits or browser isolation.
+
+
 ## Source import formats
 
 JSON is an array of records:
@@ -231,6 +253,8 @@ No automatic bulk scraping of publicly searchable websites is included. Obtain a
 | CENTRALE_CANINE_AUTHORISED | Must be true to enable the experimental LOF Select adapter after obtaining permission; default false |
 | CHIENS_DE_FRANCE_AUTHORISED | Must be true to enable the experimental adapter after obtaining permission; default false |
 | PEDIGREE_ONLINE_AUTHORISED | Must be true to enable the experimental adapter after receiving written permission; default false |
+| LOG_LEVEL | Application log level: DEBUG, INFO (default), WARN or ERROR |
+| REGISTRY_BROWSER_LOG_LEVEL | Isolated browser log level in Compose/Swarm; defaults to INFO |
 | PUBLIC_REGISTRIES | Comma-separated opt-in direct registry IDs: `boxeren`, `boxer-klubben`, `dutch-dog-data`, experimental `pedigree-online`, `chiens-de-france`, `centrale-canine`, `afboxer`; default empty |
 | SOURCE_API_URL | Optional authorised adapter URL |
 | SOURCE_API_TOKEN / SOURCE_API_TOKEN_FILE | Optional bearer token |

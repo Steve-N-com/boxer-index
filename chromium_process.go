@@ -5,13 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -132,14 +133,27 @@ func (p *chromiumProcess) close() {
 	<-p.done
 	_ = os.RemoveAll(p.profile)
 }
+func chromiumDiagnostic(raw string) string {
+	d:=strings.ToLower(raw)
+	for _,item:=range []struct{pattern,reason string}{
+		{"no usable sandbox","no usable sandbox"},
+		{"failed to move to new namespace","namespace creation failed"},
+		{"operation not permitted","operation not permitted"},
+		{"permission denied","permission denied"},
+		{"error while loading shared libraries","missing shared library"},
+		{"devtools","DevTools startup problem"},
+		{"dbus","D-Bus startup diagnostic"},
+	}{
+		if strings.Contains(d,item.pattern){return item.reason}
+	}
+	return "no recognised startup diagnostic"
+}
 func (p *chromiumProcess) startupError(e error) error {
 	select {
 	case <-p.done:
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		if msg := p.stderr.String(); msg != "" {
-			return fmt.Errorf("Chromium exited during startup: %v: %s", p.err, msg)
-		}
+		return fmt.Errorf("Chromium exited during startup: %s: %s", safeLogError(p.err), chromiumDiagnostic(p.stderr.String()))
 	default:
 	}
 	return fmt.Errorf("Chromium startup: %w", e)
@@ -163,7 +177,8 @@ func serveRegistryBrowser(ctx context.Context) error {
 	}
 	defer ln.Close()
 	go func() { <-ctx.Done(); ln.Close() }()
-	log.Print("isolated registry browser listening on private service network")
+	slog.Info("isolated registry browser listening on private service network","port",registryBrowserPort)
+	defer slog.Info("registry browser listener stopped")
 	for {
 		conn, e := ln.Accept()
 		if e != nil {
@@ -177,7 +192,12 @@ func serveRegistryBrowser(ctx context.Context) error {
 		serveBrowserConnection(ctx, conn)
 	}
 }
+var browserSessionSequence atomic.Uint64
+
 func serveBrowserConnection(ctx context.Context, conn net.Conn) {
+	l:=slog.With("browser_session",browserSessionSequence.Add(1))
+	l.Info("browser session accepted")
+
 	defer conn.Close()
 	c, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -185,27 +205,62 @@ func serveBrowserConnection(ctx context.Context, conn net.Conn) {
 	started := time.Now()
 	p, e := startChromium(c, true)
 	if e != nil {
-		log.Printf("registry browser startup: %v", e)
+		l.Error("Chromium process launch failed","error",safeLogError(e))
+		l.Info("browser session closed","reason","launch failed","duration",time.Since(started))
 		return
 	}
 	// Closing either connection direction must cancel the child and unblock
 	// the other copy, including when a client disconnects mid-search.
-	finished := make(chan struct{}, 2)
-	go func() { _, _ = io.Copy(p.in, conn); finished <- struct{}{} }()
-	go func() { _, _ = io.Copy(conn, p.out); finished <- struct{}{} }()
+	l.Info("Chromium process launched","pid",p.cmd.Process.Pid,"duration",time.Since(started))
+	type copyResult struct{direction string;bytes int64;err error}
+	finished := make(chan copyResult, 2)
+	go func() { n,e:=io.Copy(p.in,conn); finished<-copyResult{"app-to-chromium",n,e} }()
+	go func() { n,e:=io.Copy(conn,p.out); finished<-copyResult{"chromium-to-app",n,e} }()
+	reason:="client disconnected"
+
 	select {
-	case <-finished:
+	case result:=<-finished:
+		l.Debug("browser relay closed","direction",result.direction,"bytes",result.bytes)
+		if result.direction=="chromium-to-app" && result.err==nil {
+			reason="Chromium output pipe closed"
+			l.Warn("Chromium output pipe closed before session ended")
+		}
+		if result.err!=nil && !errors.Is(result.err,net.ErrClosed) && !errors.Is(result.err,os.ErrClosed){
+			l.Warn("browser relay error","direction",result.direction,"error",safeLogError(result.err))
+			reason="relay error"
+		}
 	case <-p.done:
-		if time.Since(started) < 5*time.Second {
-			log.Printf("registry browser startup failure: %v", p.startupError(errors.New("process exited")))
+		reason="Chromium exited"
+		if time.Since(started)<5*time.Second {
+			l.Error("Chromium exited unexpectedly","error",safeLogError(p.startupError(errors.New("process exited"))))
+		}else{
+			p.mu.Lock()
+			exitErr:=p.err
+			p.mu.Unlock()
+			l.Error("Chromium exited unexpectedly","error",safeLogError(exitErr))
 		}
 	case <-c.Done():
+		if ctx.Err()!=nil{reason="service shutdown"}else{reason="session timeout"}
+	}
+	// A pipe EOF can win the select just before the process-exit event.
+	// Report unexpected exit if it is already observable before cancellation.
+	if reason=="client disconnected" || reason=="Chromium output pipe closed" {
+		select {
+		case <-p.done:
+			p.mu.Lock()
+			exitErr:=p.err
+			p.mu.Unlock()
+			reason="Chromium exited"
+			l.Error("Chromium exited before session ended","error",safeLogError(exitErr))
+		default:
+		}
 	}
 	conn.Close()
 	p.close()
 	// Do not log browser stderr after a search has begun: URLs can contain
 	// names or registration numbers.
 	if c.Err() != nil && ctx.Err() == nil {
-		log.Print("registry browser session timed out")
+		l.Warn("registry browser session timed out")
 	}
+	l.Info("browser session closed","reason",reason,"duration",time.Since(started))
 }
