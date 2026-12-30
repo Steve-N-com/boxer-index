@@ -237,7 +237,16 @@ func (a App) detail(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, e)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"dog": d, "parents": parents, "children": children, "observations": observations, "source_locations": locations, "root": root})
+	seedID, e := dutchSeed(ctx, a.DB, id)
+	if e != nil {
+		a.fail(w, e)
+		return
+	}
+	seedURL := ""
+	if seedID != "" {
+		seedURL = dutchOrigin + dutchDetails + seedID
+	}
+	writeJSON(w, 200, map[string]any{"dutch_dog_data_url": seedURL, "dog": d, "parents": parents, "children": children, "observations": observations, "source_locations": locations, "root": root})
 }
 func (a App) roots(w http.ResponseWriter, r *http.Request) {
 	rows, e := a.DB.QueryContext(r.Context(), "SELECT "+rootCols+" FROM roots r JOIN dogs d ON d.id=r.dog_id ORDER BY d.name")
@@ -263,11 +272,20 @@ func (a App) roots(w http.ResponseWriter, r *http.Request) {
 }
 func (a App) saveRoot(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Root Root `json:"root"`
-		Ref  Ref  `json:"dog"`
+		Root     Root    `json:"root"`
+		Ref      Ref     `json:"dog"`
+		DutchURL *string `json:"dutch_dog_data_url"`
 	}
 	if !decode(w, r, &in) {
 		return
+	}
+	seedID := ""
+	if in.DutchURL != nil && strings.TrimSpace(*in.DutchURL) != "" {
+		seedID = dutchProfileID(*in.DutchURL, false)
+		if seedID == "" {
+			problem(w, 400, "Enter a Dutch Dog Data profile URL: https://www.dutchdogdata.nl/Home/Details/<id>")
+			return
+		}
 	}
 	if e := validateRoot(in.Root); e != nil {
 		problem(w, 400, e.Error())
@@ -298,6 +316,17 @@ func (a App) saveRoot(w http.ResponseWriter, r *http.Request) {
 	if e != nil {
 		a.fail(w, e)
 		return
+	}
+	if in.DutchURL != nil {
+		if seedID == "" {
+			_, e = tx.ExecContext(ctx, "DELETE FROM registry_seeds WHERE dog_id=$1 AND source=$2", in.Root.DogID, dutchSource)
+		} else {
+			_, e = tx.ExecContext(ctx, "INSERT INTO registry_seeds(dog_id,source,source_id) VALUES($1,$2,$3) ON CONFLICT(dog_id,source) DO UPDATE SET source_id=EXCLUDED.source_id", in.Root.DogID, dutchSource, seedID)
+		}
+		if e != nil {
+			a.fail(w, e)
+			return
+		}
 	}
 	if e = putRoot(ctx, tx, in.Root); e != nil {
 		a.fail(w, e)

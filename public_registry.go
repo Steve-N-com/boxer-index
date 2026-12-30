@@ -34,7 +34,7 @@ type RegistryInfo struct {
 var registryDirectory = []RegistryInfo{
 	{ID: "boxeren", Name: "Boxeren.dk", URL: "https://database.boxeren.dk/search.php", Capability: "Name search, ancestors and offspring"},
 	{ID: "boxer-klubben", Name: "Boxer-klubben (Denmark)", URL: "https://www.boxer-klubben.dk/boxer/avlsdatabase/default.asp", Capability: "Registration lookup and ancestors"},
-	{ID: "dutch-dog-data", Name: "Dutch Dog Data", URL: "https://www.dutchdogdata.nl/home", Capability: "Not implemented: interactive search; confirm permission"},
+	{ID: "dutch-dog-data", Name: "Dutch Dog Data", URL: "https://www.dutchdogdata.nl/home", Capability: "Profile URL, linked ancestors and listed offspring"},
 	{ID: "breed-archive", Name: "The Breed Archive", URL: "https://boxer.breedarchive.com/home/index", Capability: "Not enabled: terms prohibit bots"},
 	{ID: "pedigree-database", Name: "Pedigree Database", URL: "https://www.pedigreedatabase.com/boxer/search.html", Capability: "Not enabled: written permission required"},
 	{ID: "pedigree-online", Name: "Pedigree Online", URL: "https://dogs.pedigreeonline.com/breeds/boxer", Capability: "Not implemented: permission and interface unverified"},
@@ -67,6 +67,8 @@ func configureRegistries(db *sql.DB, pacing sourcePacing, value string) ([]*Publ
 			origin, gateID = "https://database.boxeren.dk", 2
 		case "boxer-klubben":
 			index, origin, gateID = 1, "https://www.boxer-klubben.dk", 3
+		case dutchSource:
+			index, origin, gateID = 2, dutchOrigin, 4
 		default:
 			return nil, nil, fmt.Errorf("unsupported PUBLIC_REGISTRIES entry %q", id)
 		}
@@ -274,9 +276,9 @@ func registryDate(s string) string {
 }
 func registrySex(s string) string {
 	switch strings.ToLower(s) {
-	case "han", "male", "m":
+	case "han", "male", "m", "reu":
 		return "M"
-	case "tæve", "female", "f":
+	case "tæve", "female", "f", "teef":
 		return "F"
 	}
 	return ""
@@ -381,6 +383,9 @@ func boxerenProfile(doc *html.Node, id, origin string, includeChildren bool) (Re
 // Fetch only exact matching result cards, then a bounded number of profiles.
 // A known source ID avoids a search and gives a stable anchor for ancestors.
 func (s *PublicRegistry) lookup(ctx context.Context, d Dog, ids map[string]map[string]bool, children map[string][]Sourced) ([]Sourced, error) {
+	if s.Info.ID == dutchSource {
+		return s.dutchLookup(ctx, d, ids, children)
+	}
 	var candidates []string
 	for id := range ids[s.Info.ID] {
 		if s.Info.ID == "boxeren" && numericID.MatchString(id) || s.Info.ID == "boxer-klubben" && clubID.MatchString(id) {

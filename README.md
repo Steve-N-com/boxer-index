@@ -146,12 +146,12 @@ The database upgrade automatically retains existing observation URLs. Older uplo
 
 ## Direct public registry lookups
 
-The **Data sources** page lists the known Boxer databases and the current support status. Two public HTML adapters are included; neither is enabled by default. Review the provider's current terms and obtain permission for automated retrieval before enabling it. Public visibility or private use does not by itself establish authorisation.
+The **Data sources** page lists the known Boxer databases and the current support status. Three public HTML adapters are included; none is enabled by default. Review the provider's current terms and obtain permission for automated retrieval before enabling it. Public visibility or private use does not by itself establish authorisation.
 
 For Docker Swarm/Portainer or Compose, set the stack environment variable:
 
 ```dotenv
-PUBLIC_REGISTRIES=boxeren,boxer-klubben
+PUBLIC_REGISTRIES=boxeren,boxer-klubben,dutch-dog-data
 ```
 
 Set just one identifier to enable only that provider, or leave empty to disable all direct scraping. Redeploy, then add or refresh an indexing root. Existing uploads and the authorised HTTP connector continue to work. Scraped records pass through the same identity checks and selected generation limits; source links use the actual registry dog page. Only the dog identification and lineage fields are retained.
@@ -160,11 +160,13 @@ Set just one identifier to enable only that provider, or leave empty to disable 
 | --- | --- |
 | [Boxeren.dk](https://database.boxeren.dk/search.php) | Exact-name search, known profile IDs, direct parents, and direct offspring from the selected dog's profile |
 | [Boxer-klubben](https://www.boxer-klubben.dk/boxer/avlsdatabase/default.asp) | Targeted registration lookup and linked parents; name-only search and offspring not implemented |
-| [Dutch Dog Data](https://www.dutchdogdata.nl/home) | Not implemented: interactive search/permission to verify |
+| [Dutch Dog Data](https://www.dutchdogdata.nl/home) | Direct profile URL, linked parents, and listed offspring; automatic name/registration search not implemented |
 | [The Breed Archive](https://boxer.breedarchive.com/home/termsofuse) | Not scraped: published terms prohibit automated access |
 | [Pedigree Database](https://www.pedigreedatabase.com/poodle/terms_of_service.html) | Not scraped: written permission required for copying pedigree collections |
 | [Pedigree Online](https://dogs.pedigreeonline.com/breeds/boxer) and [Pedigree-database.com](https://pedigree-database.com/boxer) | Not implemented: interface and permission unverified |
 | [ZISonline](https://www.bk-muenchen.de/zucht/zisonline/) and [BOL](https://www.boxerclubitalia.it/?Area_Soci___BOL=) | Subscription/member access; use authorised exports or adapters |
+
+For Dutch Dog Data, first locate the selected Boxer on the registry website, open its profile, and paste the `https://www.dutchdogdata.nl/Home/Details/<id>` URL in the indexing configuration. The profile is checked against the selected dog before importing. Parent links are followed automatically within the ancestor limit. Where the offspring table supplies only registration numbers, the original parent listing is retained as provenance rather than inventing dog profile URLs. To continue indexing those offspring in Dutch Dog Data, configure their own verified profile URL; other sources can still discover their data automatically. The site’s interactive search endpoint has not been verified.
 
 The direct adapters use fixed HTTPS origins, no login, no redirects, no headless browser, no identity rotation, and no bulk or wildcard crawl. The public search and record markup was inspected in December 2026; parser tests use fictional HTML fixtures. Actual automated access from a deployed instance still needs verification, including current robots.txt. A missing robots.txt (404) is accepted; access denial, unexpected content and failed retrieval stop that lookup. Robots rules are cached for 24 hours; matching disallow rules prevent access and declared crawl-delay increases the request cooldown. Each registry has an independent PostgreSQL-backed pacing gate, with the same configured delay and backoff as the HTTP adapter. Each provider is bounded to 75 seconds per job and at most two candidate profiles; refine ambiguous names using verified registrations or dates of birth. Offspring are extracted only for enabled downward indexing within its generation limit. Source-specific failures are shown in the job note and revisited on a subsequent root refresh, so an unavailable public site does not discard other sources. Longer cooldowns may make a run incomplete until a later refresh. Website changes may require updating an adapter.
 
@@ -208,7 +210,7 @@ No automatic bulk scraping of publicly searchable websites is included. Obtain a
 | APP_PASSWORD or APP_PASSWORD_FILE | Required, minimum 12 characters |
 | APP_USER | admin by default |
 | LISTEN_ADDR | :8080 by default |
-| PUBLIC_REGISTRIES | Comma-separated opt-in direct registry IDs: `boxeren`, `boxer-klubben`; default empty |
+| PUBLIC_REGISTRIES | Comma-separated opt-in direct registry IDs: `boxeren`, `boxer-klubben`, `dutch-dog-data`; default empty |
 | SOURCE_API_URL | Optional authorised adapter URL |
 | SOURCE_API_TOKEN / SOURCE_API_TOKEN_FILE | Optional bearer token |
 | SOURCE_API_MIN_DELAY | Minimum pause after online requests, default `10s` |

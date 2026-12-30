@@ -95,13 +95,13 @@ func (w Worker) process(ctx context.Context, j Job) error {
 	}
 	all := append(local, remote...)
 	var sourceWarnings []string
-	var publicChildren map[string][]Sourced
-	if j.Direction == "down" && depthAllowed(j.Depth, r.OffspringLimit) {
-		publicChildren = map[string][]Sourced{}
-	}
+	publicChildren := map[string]map[string][]Sourced{}
 	for _, registry := range w.Registries {
+		if j.Direction == "down" && depthAllowed(j.Depth, r.OffspringLimit) {
+			publicChildren[registry.Info.ID] = map[string][]Sourced{}
+		}
 		sourceCtx, cancel := context.WithTimeout(ctx, 75*time.Second)
-		found, err := registry.lookup(sourceCtx, d, ids, publicChildren)
+		found, err := registry.lookup(sourceCtx, d, ids, publicChildren[registry.Info.ID])
 		cancel()
 		all = append(all, found...)
 		if err != nil {
@@ -207,8 +207,8 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		}
 		children = append(local, remote...)
 		for _, s := range selected {
-			if s.Source == "boxeren" && ids[s.Source][s.Record.ID] {
-				children = append(children, publicChildren[s.Record.ID]...)
+			if ids[s.Source][s.Record.ID] {
+				children = append(children, publicChildren[s.Source][s.Record.ID]...)
 			}
 		}
 	}
