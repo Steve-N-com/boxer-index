@@ -286,6 +286,7 @@ func (b *dutchBrowser) event(ctx context.Context, msg cdpMessage) error {
 	case "Fetch.requestPaused":
 		var p struct {
 			RequestID    string `json:"requestId"`
+			NetworkID string `json:"networkId"`
 			ResourceType string `json:"resourceType"`
 			Request      struct {
 				URL             string            `json:"url"`
@@ -317,6 +318,7 @@ func (b *dutchBrowser) event(ctx context.Context, msg cdpMessage) error {
 				}
 				return b.fulfill(ctx, p.RequestID, p.Request.URL, p.Request.Method, p.Request.Headers, body, p.Request.HasPostData)
 			}
+			traceNativeBrowser(ctx,b.registry.Info.ID,"request",p.Request.URL,p.Request.Method,p.ResourceType,p.NetworkID,0)
 			_, e := b.send(b.session, "Fetch.continueRequest", map[string]string{"requestId": p.RequestID})
 			return e
 		}
@@ -339,14 +341,17 @@ func (b *dutchBrowser) event(ctx context.Context, msg cdpMessage) error {
 	case "Network.responseReceived":
 		var p struct {
 			Type     string `json:"type"`
+			RequestID string `json:"requestId"`
 			Response struct {
 				Status  int            `json:"status"`
+				URL string `json:"url"`
 				Headers map[string]any `json:"headers"`
 			} `json:"response"`
 		}
 		if e := json.Unmarshal(msg.Params, &p); e != nil {
 			return e
 		}
+		if !b.relay {traceNativeBrowser(ctx,b.registry.Info.ID,"response",p.Response.URL,"",p.Type,p.RequestID,p.Response.Status)}
 		if p.Response.Status == 403 || p.Response.Status == 429 || p.Response.Status == 401 || p.Response.Status >= 500 || p.Response.Status >= 400 && (p.Type == "Document" || p.Type == "XHR" || p.Type == "Fetch") {
 			ra := ""
 			for k, v := range p.Response.Headers {
@@ -446,7 +451,7 @@ func (b *dutchBrowser) fulfill(ctx context.Context, id, raw, method string, head
 		}
 	}
 	req.Header.Set("User-Agent", registryUA)
-	resp, e := b.client.Do(req)
+	resp, e := traceHTTPDo(ctx,b.client,req,b.registry.Info.ID,"chromium-relay")
 	if e != nil {
 		l.Warn("Chromium relay network error","error",safeLogError(e))
 		return errors.New("Registry browser relay request failed")

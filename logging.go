@@ -20,11 +20,15 @@ import (
 	"github.com/lib/pq"
 )
 
+const levelTrace = slog.LevelDebug - 4
+
 func configureLogging(service, value string, out io.Writer) error {
 	var level slog.Level
 	switch strings.ToUpper(strings.TrimSpace(value)) {
 	case "", "INFO":
 		level = slog.LevelInfo
+	case "TRACE":
+		level = levelTrace
 	case "DEBUG":
 		level = slog.LevelDebug
 	case "WARN", "WARNING":
@@ -32,9 +36,12 @@ func configureLogging(service, value string, out io.Writer) error {
 	case "ERROR":
 		level = slog.LevelError
 	default:
-		return errors.New("LOG_LEVEL must be DEBUG, INFO, WARN or ERROR")
+		return errors.New("LOG_LEVEL must be TRACE, DEBUG, INFO, WARN or ERROR")
 	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: level})).With("service", service))
+	slog.SetDefault(slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: level, ReplaceAttr: func(groups []string,a slog.Attr) slog.Attr {
+		if len(groups)==0 && a.Key==slog.LevelKey && a.Value.Any()==levelTrace {return slog.String(slog.LevelKey,"TRACE")}
+		return a
+	}})).With("service", service))
 	return nil
 }
 

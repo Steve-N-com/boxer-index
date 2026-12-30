@@ -174,7 +174,7 @@ func (s *PublicRegistry) request(ctx context.Context, path string, q url.Values,
 			err = errors.Join(err, e)
 		}
 	}()
-	resp, e := s.Client.Do(req)
+	resp, e := traceHTTPDo(ctx,s.Client,req,s.Info.ID,"http")
 	if e != nil {
 		l.Warn("registry network error","error",safeLogError(e))
 		failures, delay = sourceBackoff(reservation.failures, 0, 0)

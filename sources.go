@@ -97,7 +97,7 @@ func (c Connector) fetch(ctx context.Context, d Dog, offspring bool) (recordsOut
 			recordsOut = nil
 		}
 	}()
-	resp, e := c.Client.Do(req)
+	resp, e := traceHTTPDo(ctx,c.Client,req,"authorised-api","http")
 	if e != nil {
 		failures, delay = sourceBackoff(reservation.failures, 0, 0)
 		// The request URL may contain private adapter query parameters.
