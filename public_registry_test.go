@@ -107,6 +107,21 @@ func TestPublicRegistryConfig(t *testing.T) {
 	if _, _, e = configureRegistries(nil, sourcePacing{}, "breed-archive"); e == nil {
 		t.Fatal("restricted source enabled")
 	}
+	if _, _, e = configureRegistries(nil, sourcePacing{}, "pedigree-online"); e == nil || !strings.Contains(e.Error(), "automated retrieval") {
+		t.Fatal("Pedigree Online access restriction not reported")
+	}
+	found := false
+	for _, info := range infos {
+		if info.ID == "pedigree-online" {
+			found = true
+			if info.Enabled || info.TermsURL != "https://dogs.pedigreeonline.com/terms" {
+				t.Fatal("incorrect Pedigree Online metadata")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("missing Pedigree Online directory entry")
+	}
 }
 
 func TestPublicRegistryWorkerIntegration(t *testing.T) {
