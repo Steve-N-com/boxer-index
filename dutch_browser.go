@@ -31,6 +31,23 @@ func (e *browserHTTPError) Error() string {
 	return fmt.Sprintf("Registry browser HTTP %d; cooling down", e.status)
 }
 
+// Raw Chromium error messages may contain URL or page values. Preserve them
+// internally for transient-context detection but expose only a safe diagnostic.
+type cdpCommandError struct { method, message string }
+func (e *cdpCommandError) Error() string { return "Chromium "+e.method+": "+e.message }
+func (e *cdpCommandError) diagnostic() string {
+	m:=strings.ToLower(e.message)
+	reason:="command rejected"
+	switch {
+	case strings.Contains(m,"context") && (strings.Contains(m,"destroyed") || strings.Contains(m,"cannot find")):reason="execution context unavailable"
+	case strings.Contains(m,"navigated"):reason="target navigated"
+	case strings.Contains(m,"closed"):reason="target or pipe closed"
+	case strings.Contains(m,"invalid parameters"):reason="invalid command parameters"
+	case strings.Contains(m,"not found"):reason="target or method not found"
+	}
+	return "Chromium "+e.method+": "+reason
+}
+
 type cdpMessage struct {
 	ID      int             `json:"id"`
 	Method  string          `json:"method"`
@@ -58,7 +75,12 @@ type dutchBrowser struct {
 	blocked    error
 }
 
-func newDutchBrowser(ctx context.Context, s *PublicRegistry) (*dutchBrowser, error) {
+func newDutchBrowser(ctx context.Context, s *PublicRegistry) (result *dutchBrowser, err error) {
+	l:=logger(ctx).With("source",s.Info.ID)
+	started:=time.Now()
+	l.Info("Chromium session requested","isolated",strings.TrimSpace(os.Getenv("DUTCH_BROWSER_ADDR"))!="")
+	defer func(){if err!=nil{l.Error("Chromium session initialization failed","duration",time.Since(started),"error",safeLogError(err))}else{l.Info("Chromium session ready","duration",time.Since(started))}}()
+
 	c, cancel := context.WithCancel(ctx)
 	b := &dutchBrowser{registry: s, cancel: cancel, messages: make(chan cdpMessage, 32), readErr: make(chan error, 1)}
 	var e error
@@ -132,6 +154,7 @@ func newDutchBrowser(ctx context.Context, s *PublicRegistry) (*dutchBrowser, err
 	return b, nil
 }
 func (b *dutchBrowser) close() {
+	if b.registry!=nil {logger(context.Background()).Debug("Chromium session closing","source",b.registry.Info.ID,"isolated",b.relay)}
 	if b.cancel != nil {
 		b.cancel()
 	}
@@ -190,7 +213,13 @@ func (b *dutchBrowser) send(session, method string, params any) (int, error) {
 	_, e = b.in.Write(append(data, 0))
 	return id, e
 }
-func (b *dutchBrowser) call(ctx context.Context, session, method string, params any, result any) error {
+func (b *dutchBrowser) call(ctx context.Context, session, method string, params any, result any) (err error) {
+	// Polling Runtime.evaluate is intentionally quiet, even at DEBUG.
+	l:=logger(ctx).With("command",method)
+	if b.registry!=nil {l=l.With("source",b.registry.Info.ID)}
+	if method!="Runtime.evaluate" && method!="Runtime.callFunctionOn" {l.Debug("Chromium command")}
+	defer func(){if err!=nil && !transientCDPContext(err){l.Debug("Chromium command failed","error",safeLogError(err))}}()
+
 	if e := ctx.Err(); e != nil {
 		return e
 	}
@@ -212,7 +241,7 @@ func (b *dutchBrowser) call(ctx context.Context, session, method string, params 
 		case msg := <-b.messages:
 			if msg.ID == id {
 				if msg.Error != nil {
-					return fmt.Errorf("Chromium %s: %s", method, msg.Error.Message)
+					return &cdpCommandError{method:method,message:msg.Error.Message}
 				}
 				if b.blocked != nil {
 					return b.blocked
@@ -223,7 +252,7 @@ func (b *dutchBrowser) call(ctx context.Context, session, method string, params 
 				return nil
 			}
 			if msg.ID != 0 && msg.Error != nil {
-				return fmt.Errorf("Chromium asynchronous command failed: %s", msg.Error.Message)
+				return &cdpCommandError{method:"asynchronous command",message:msg.Error.Message}
 			}
 			if msg.Method != "" && msg.Session == b.session {
 				if e = b.event(ctx, msg); e != nil {
@@ -293,6 +322,7 @@ func (b *dutchBrowser) event(ctx context.Context, msg cdpMessage) error {
 		}
 		_, e := b.send(b.session, "Fetch.failRequest", map[string]string{"requestId": p.RequestID, "errorReason": "BlockedByClient"})
 		if p.ResourceType == "Document" || p.ResourceType == "XHR" || p.ResourceType == "Fetch" {
+			logger(ctx).Warn("Chromium request blocked by policy","source",b.registry.Info.ID,"resource_type",p.ResourceType)
 			b.blocked = errors.New("Registry browser request blocked by origin or robots policy")
 		}
 		return e
@@ -304,6 +334,7 @@ func (b *dutchBrowser) event(ctx context.Context, msg cdpMessage) error {
 		}
 		if json.Unmarshal(msg.Params, &p) == nil && p.Frame.ParentID == "" {
 			b.navigation++
+			logger(ctx).Debug("Chromium document navigation","source",b.registry.Info.ID,"navigation",b.navigation)
 		}
 	case "Network.responseReceived":
 		var p struct {
@@ -323,6 +354,7 @@ func (b *dutchBrowser) event(ctx context.Context, msg cdpMessage) error {
 					ra = fmt.Sprint(v)
 				}
 			}
+			logger(ctx).Warn("Chromium HTTP response rejected","source",b.registry.Info.ID,"status",p.Response.Status)
 			b.blocked = &browserHTTPError{p.Response.Status, ra}
 		}
 	}
@@ -380,7 +412,12 @@ func (b *dutchBrowser) callFunction(ctx context.Context, fn string, args []any, 
 // Fulfil browser HTTP requests in the application, not the isolated browser
 // container. A single fixed origin, robots checks and the source request gate
 // continue to apply. Never forward application credentials or arbitrary URLs.
-func (b *dutchBrowser) fulfill(ctx context.Context, id, raw, method string, headers map[string]string, body string, hasBody bool) error {
+func (b *dutchBrowser) fulfill(ctx context.Context, id, raw, method string, headers map[string]string, body string, hasBody bool) (err error) {
+	l:=logger(ctx).With("source",b.registry.Info.ID)
+	started:=time.Now()
+	status:=0
+	defer func(){if err!=nil{l.Warn("Chromium HTTP relay failed","status",status,"duration",time.Since(started),"error",safeLogError(err))}else{l.Debug("Chromium HTTP relay completed","status",status,"duration",time.Since(started))}}()
+
 	if method != "GET" && method != "HEAD" && method != "POST" {
 		return errors.New("browser relay method denied")
 	}
@@ -411,9 +448,11 @@ func (b *dutchBrowser) fulfill(ctx context.Context, id, raw, method string, head
 	req.Header.Set("User-Agent", registryUA)
 	resp, e := b.client.Do(req)
 	if e != nil {
+		l.Warn("Chromium relay network error","error",safeLogError(e))
 		return errors.New("Registry browser relay request failed")
 	}
 	defer resp.Body.Close()
+	status=resp.StatusCode
 	if resp.StatusCode == 401 || resp.StatusCode == 403 || resp.StatusCode == 429 || resp.StatusCode >= 500 {
 		return &browserHTTPError{resp.StatusCode, resp.Header.Get("Retry-After")}
 	}
@@ -525,14 +564,24 @@ func (b *dutchBrowser) search(ctx context.Context, query string) (*html.Node, er
 // Each user-level browser action reserves the same DB-backed gate as ordinary
 // HTTP requests. Static assets required for one page render are not separate
 // search actions. Errors and Retry-After cool down the entire provider.
-func (s *PublicRegistry) browserAction(ctx context.Context, action func(context.Context) error) (err error) {
+func (s *PublicRegistry) browserAction(ctx context.Context, action func(context.Context) error) error {
+	return s.browserActionNamed(ctx,"browser-action",action)
+}
+func (s *PublicRegistry) browserActionNamed(ctx context.Context, name string, action func(context.Context) error) (err error) {
+	l:=logger(ctx).With("source",s.Info.ID,"action",name)
+	started:=time.Now()
+	l.Info("Chromium action started")
+	defer func(){
+		if err!=nil{l.Warn("Chromium action failed","duration",time.Since(started),"error",safeLogError(err))}else{l.Info("Chromium action completed","duration",time.Since(started))}
+	}()
+
 	res, e := s.Gate.acquire(ctx)
 	if e != nil {
 		return e
 	}
 	delay, failures := s.crawlDelay, 0
 	defer func() {
-		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		err = errors.Join(err, s.Gate.finish(c, res, delay, failures))
 	}()

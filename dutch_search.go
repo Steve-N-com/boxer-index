@@ -166,12 +166,12 @@ func (s *PublicRegistry) dutchSearch(ctx context.Context, d Dog) (map[string]Ref
 	defer browser.close()
 	// Use the ordinary public search form; no undocumented API, guessed
 	// endpoint, login, CAPTCHA handling, user-agent rotation or stealth.
-	if e = s.browserAction(ctx, browser.open); e != nil {
+	if e = s.browserActionNamed(ctx, "open-search", browser.open); e != nil {
 		return nil, e
 	}
 	for _, q := range queries {
 		var doc *html.Node
-		e = s.browserAction(ctx, func(c context.Context) error {
+		e = s.browserActionNamed(ctx, searchAction(q.registration), func(c context.Context) error {
 			var err error
 			doc, err = browser.search(c, q.value)
 			return err

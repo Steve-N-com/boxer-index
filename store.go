@@ -50,6 +50,7 @@ func lock(ctx context.Context, tx *sql.Tx) error {
 var errConflict = errors.New("identity conflict")
 
 func conflict(ctx context.Context, q querier, id int64, source, sid, reason string, payload any) error {
+	logger(ctx).Warn("identity or relationship conflict", "affected_dog_id",id,"reason",reason)
 	_, e := q.ExecContext(ctx, `INSERT INTO conflicts(dog_id,source,source_id,reason,payload) VALUES(NULLIF($1,0),$2,$3,$4,$5) ON CONFLICT(source,source_id,reason) DO UPDATE SET payload=EXCLUDED.payload,resolved=false`, id, source, sid, reason, string(jsonBytes(payload)))
 	return e
 }

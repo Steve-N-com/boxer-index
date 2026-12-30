@@ -120,6 +120,7 @@ func (s *PublicRegistry) get(ctx context.Context, path string, q url.Values) (*h
 	}
 	u.RawQuery = q.Encode()
 	if !s.robotsAllows(u.RequestURI()) {
+		logger(ctx).Warn("registry request denied by robots policy","source",s.Info.ID,"operation",registryOperation(path))
 		return nil, errors.New("robots.txt disallows lookup")
 	}
 	return s.request(ctx, path, q, false)
@@ -137,6 +138,14 @@ func (s *PublicRegistry) robotsAllows(path string) bool {
 }
 
 func (s *PublicRegistry) request(ctx context.Context, path string, q url.Values, robots bool) (doc *html.Node, err error) {
+	l:=logger(ctx).With("source",s.Info.ID,"operation",registryOperation(path))
+	started:=time.Now()
+	status:=0
+	l.Info("registry HTTP request started")
+	defer func(){
+		if err!=nil{l.Warn("registry HTTP request failed","status",status,"duration",time.Since(started),"error",safeLogError(err))}else{l.Info("registry HTTP request completed","status",status,"duration",time.Since(started))}
+	}()
+
 	u, e := url.Parse(s.Origin + path)
 	if e != nil {
 		return nil, e
@@ -158,7 +167,7 @@ func (s *PublicRegistry) request(ctx context.Context, path string, q url.Values,
 	}
 	delay, failures := s.crawlDelay, 0
 	defer func() {
-		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if e := s.Gate.finish(c, reservation, delay, failures); e != nil {
 			doc = nil
@@ -167,11 +176,13 @@ func (s *PublicRegistry) request(ctx context.Context, path string, q url.Values,
 	}()
 	resp, e := s.Client.Do(req)
 	if e != nil {
+		l.Warn("registry network error","error",safeLogError(e))
 		failures, delay = sourceBackoff(reservation.failures, 0, 0)
 		delay = max(delay, s.crawlDelay)
 		return nil, errors.New("registry network request failed")
 	}
 	defer resp.Body.Close()
+	status=resp.StatusCode
 	if resp.StatusCode == 404 {
 		if robots {
 			s.robots = nil

@@ -254,16 +254,16 @@ func (s *PublicRegistry) poLookup(ctx context.Context,d Dog,ids map[string]map[s
 	if len(candidates)==0{
 		for _,q:=range poQueries(d){
 			var doc *html.Node
-			e=s.browserAction(ctx,func(c context.Context)error{return b.navigateRegistryPage(c,pedigreeOnlineDirectory)})
+			e=s.browserActionNamed(ctx,"open-search",func(c context.Context)error{return b.navigateRegistryPage(c,pedigreeOnlineDirectory)})
 			if e!=nil{return nil,e}
 			missingRegistration:=false
-			e=s.browserAction(ctx,func(c context.Context)error{
+			e=s.browserActionNamed(ctx,searchAction(q.registration),func(c context.Context)error{
 				var err error
 				doc,err=b.poSearch(c,q)
 				if errors.Is(err,errPORegistrationControl){missingRegistration=true;return nil}
 				return err
 			})
-			if missingRegistration && e==nil{continue}
+			if missingRegistration && e==nil{logger(ctx).Warn("registration search control unavailable; trying name search","source",pedigreeOnlineSource);continue}
 			if e!=nil{return nil,e}
 			candidates,e=poCandidatesFromDoc(doc,d,q.registration)
 			if e!=nil{return nil,e}
@@ -275,7 +275,7 @@ func (s *PublicRegistry) poLookup(ctx context.Context,d Dog,ids map[string]map[s
 	var profiles=map[string]*html.Node{}
 	for id:=range candidates {
 		var doc *html.Node
-		e=s.browserAction(ctx,func(c context.Context)error{var err error;doc,err=b.poPage(c,"/"+id+"/pedigree");return err})
+		e=s.browserActionNamed(ctx,"open-profile",func(c context.Context)error{var err error;doc,err=b.poPage(c,"/"+id+"/pedigree");return err})
 		if e!=nil{return nil,e}
 		r,e:=poProfile(doc,id)
 		if e!=nil{return nil,e}
@@ -297,7 +297,7 @@ func (s *PublicRegistry) poLookup(ctx context.Context,d Dog,ids map[string]map[s
 			path,e:=poOffspringPath(profiles[item.Record.ID],item.Record.ID)
 			if e!=nil{return found,e}
 			var doc *html.Node
-			e=s.browserAction(ctx,func(c context.Context)error{var err error;doc,err=b.poPage(c,path);return err})
+			e=s.browserActionNamed(ctx,"open-offspring",func(c context.Context)error{var err error;doc,err=b.poPage(c,path);return err})
 			if e!=nil{return found,e}
 			list,e:=poOffspring(doc,item.Record)
 			if e!=nil{return found,e}

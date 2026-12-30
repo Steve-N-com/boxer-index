@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -25,7 +26,7 @@ func (b *dutchBrowser) sccMode(ctx context.Context,registration bool)error{
 		if transientCDPContext(err){return false,nil}
 		return result,err
 	})
-	if e!=nil{return errors.New("LOF Select public search mode not recognised: "+e.Error())}
+	if e!=nil{return fmt.Errorf("LOF Select public search mode not recognised: %w",e)}
 	return nil
 }
 

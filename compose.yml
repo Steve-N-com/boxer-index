@@ -19,6 +19,7 @@ services:
       DATABASE_URL: postgres://boxer:${POSTGRES_PASSWORD}@db:5432/boxer?sslmode=disable
       APP_USER: ${APP_USER:-admin}
       APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD (minimum 12 characters)}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PUBLIC_REGISTRIES: ${PUBLIC_REGISTRIES:-}
       PEDIGREE_ONLINE_AUTHORISED: ${PEDIGREE_ONLINE_AUTHORISED:-false}
       CHIENS_DE_FRANCE_AUTHORISED: ${CHIENS_DE_FRANCE_AUTHORISED:-false}
@@ -43,6 +44,7 @@ services:
     command: ["registry-browser"]
     environment:
       REGISTRY_BROWSER_ISOLATED: "1"
+      LOG_LEVEL: ${REGISTRY_BROWSER_LOG_LEVEL:-INFO}
     user: "65532:65532"
     read_only: true
     cap_drop: [ALL]

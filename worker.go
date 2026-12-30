@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 )
@@ -38,7 +38,9 @@ func (w Worker) schedule(ctx context.Context) error {
 	if _, e = tx.ExecContext(ctx, `DELETE FROM jobs j USING roots r WHERE j.root_id=r.dog_id AND j.run<>r.run`); e != nil {
 		return e
 	}
-	return tx.Commit()
+	if e = tx.Commit(); e != nil { return e }
+	if len(ids)>0 { logger(ctx).Info("scheduled indexing runs", "roots", len(ids)) }
+	return nil
 }
 func (w Worker) claim(ctx context.Context) (Job, error) {
 	var j Job
@@ -51,25 +53,32 @@ func (w Worker) claim(ctx context.Context) (Job, error) {
 	return j, e
 }
 func (w Worker) fail(ctx context.Context, j Job, e error) {
-	msg := e.Error()
+	l := logger(jobLogContext(ctx,j))
+	msg := safeLogError(e)
 	if len(msg) > 1000 {
 		msg = msg[:1000]
 	}
 	// Waiting for an existing shared cooldown is not a failed network attempt.
 	var deferred *sourceDeferred
 	if errors.As(e, &deferred) {
+		l.Warn("job deferred for source cooldown", "resume_at", deferred.Until, "error", safeLogError(e))
 		_, x := w.DB.ExecContext(ctx, `UPDATE jobs SET state='queued',attempts=GREATEST(0,attempts-1),error=$3,available_at=GREATEST(now(),$4),lease_until=NULL,updated_at=now() WHERE id=$1 AND attempts=$2 AND state='running'`, j.ID, j.Attempts, msg, deferred.Until)
 		if x != nil {
-			log.Printf("job %d defer update: %v", j.ID, x)
+			l.Error("job defer update failed", "error", safeLogError(x))
 		}
 		return
 	}
+	if j.Attempts >= 5 { l.Error("job attempts exhausted", "error", safeLogError(e)) } else { l.Warn("job retry scheduled", "error", safeLogError(e)) }
 	_, x := w.DB.ExecContext(ctx, `UPDATE jobs SET state=CASE WHEN attempts>=5 THEN 'failed' ELSE 'queued' END,error=$3,available_at=now()+interval '30 seconds'*power(2,attempts-1),lease_until=NULL,updated_at=now() WHERE id=$1 AND attempts=$2 AND state='running'`, j.ID, j.Attempts, msg)
 	if x != nil {
-		log.Printf("job %d error update: %v", j.ID, x)
+		l.Error("job failure state update failed", "error", safeLogError(x))
 	}
 }
 func (w Worker) process(ctx context.Context, j Job) error {
+	ctx=jobLogContext(ctx,j)
+	l:=logger(ctx)
+	started:=time.Now()
+	l.Info("indexing job started")
 	d, e := dogByID(ctx, w.DB, j.DogID)
 	if e != nil {
 		return e
@@ -83,6 +92,7 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		return e
 	}
 	if r.Run != j.Run || !r.Enabled {
+		l.Info("indexing job skipped", "reason", "root disabled or run superseded")
 		return nil
 	}
 	local, e := catalogueFind(ctx, w.DB, d, false)
@@ -93,6 +103,7 @@ func (w Worker) process(ctx context.Context, j Job) error {
 	if e != nil {
 		return e
 	}
+	l.Info("initial source candidates", "catalogue_records", len(local), "api_records", len(remote))
 	all := append(local, remote...)
 	var sourceWarnings []string
 	publicChildren := map[string]map[string][]Sourced{}
@@ -110,15 +121,25 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		if registry.Info.ID == sccSource || registry.Info.ID == afSource {
 			budget = 180 * time.Second
 		}
+		sourceLog:=l.With("source",registry.Info.ID)
+		sourceStart:=time.Now()
+		sourceLog.Info("registry lookup started", "offspring_requested", publicChildren[registry.Info.ID]!=nil, "timeout", budget)
 		sourceCtx, cancel := context.WithTimeout(ctx, budget)
 		found, err := registry.lookup(sourceCtx, d, ids, publicChildren[registry.Info.ID])
 		cancel()
 		all = append(all, found...)
+		childCount:=0
+		for _, children:=range publicChildren[registry.Info.ID] {childCount+=len(children)}
 		if err != nil {
-			sourceWarnings = append(sourceWarnings, registry.Info.ID+": "+err.Error())
+			sourceWarnings = append(sourceWarnings, registry.Info.ID+": "+safeLogError(err))
+			sourceLog.Warn("registry lookup incomplete", "records",len(found),"offspring_candidates",childCount,"duration",time.Since(sourceStart),"error",safeLogError(err))
+		} else {
+			sourceLog.Info("registry lookup completed", "records",len(found),"offspring_candidates",childCount,"duration",time.Since(sourceStart))
 		}
 	}
 	selected, ambiguous := exactCandidates(d, all, ids)
+	l.Info("identity matching completed", "candidates",len(all),"selected",len(selected),"ambiguous",ambiguous)
+	if ambiguous { l.Warn("identity review required") }
 	// Resolve identity first before looking for descendants, which may depend on newly
 	// discovered registrations. A second lookup is performed inside this job after commit.
 	tx, e := w.DB.BeginTx(ctx, nil)
@@ -134,6 +155,7 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		return e
 	}
 	if current.Run != j.Run || !current.Enabled {
+		l.Info("indexing job skipped", "reason", "root disabled or run superseded")
 		return nil
 	}
 	var active bool
@@ -141,6 +163,7 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		return e
 	}
 	if !active {
+		l.Warn("indexing job skipped", "reason", "lease no longer active")
 		return nil
 	}
 	if ambiguous {
@@ -150,6 +173,7 @@ func (w Worker) process(ctx context.Context, j Job) error {
 	}
 	isUp := j.Direction == "up" || j.Direction == "up-offspring"
 	for _, s := range selected {
+		l.Debug("storing verified record")
 		_, e = storeRecord(ctx, tx, s.Source, s.Record, d.ID)
 		if errors.Is(e, errConflict) {
 			if e = conflict(ctx, tx, d.ID, s.Source, s.Record.ID, "conflicting dog identity", s.Record); e != nil {
@@ -173,6 +197,7 @@ func (w Worker) process(ctx context.Context, j Job) error {
 					return err
 				}
 				if parent != 0 {
+					l.Debug("parent relationship staged", "parent_id",parent,"role",p.role)
 					if e = saveSourceLocations(ctx, tx, parent, s, p.role); e != nil {
 						return e
 					}
@@ -235,12 +260,14 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		return e
 	}
 	if current.Run != j.Run || !current.Enabled {
+		l.Info("indexing job skipped", "reason", "root disabled or run superseded")
 		return nil
 	}
 	if e = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM jobs WHERE id=$1 AND attempts=$2 AND state='running' AND lease_until>now())", j.ID, j.Attempts).Scan(&active); e != nil {
 		return e
 	}
 	if !active {
+		l.Warn("indexing job skipped", "reason", "lease no longer active")
 		return nil
 	}
 	if j.Direction == "down" && depthAllowed(j.Depth, current.OffspringLimit) {
@@ -282,6 +309,7 @@ func (w Worker) process(ctx context.Context, j Job) error {
 			if e != nil {
 				return e
 			}
+			l.Debug("offspring relationship staged", "child_id",child,"role",role)
 			if e = saveSourceLocations(ctx, tx, d.ID, s, role); e != nil {
 				return e
 			}
@@ -321,9 +349,13 @@ func (w Worker) process(ctx context.Context, j Job) error {
 	if e != nil {
 		return e
 	}
-	return tx.Commit()
+	if e = tx.Commit(); e != nil {return e}
+	l.Info("indexing job completed", "selected_records",len(selected),"offspring_candidates",len(children),"source_warnings",len(sourceWarnings),"ambiguous",ambiguous,"duration",time.Since(started))
+	return nil
 }
 func (w Worker) Run(ctx context.Context) {
+	slog.Info("indexing worker started")
+	defer slog.Info("indexing worker stopped")
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	last := time.Time{}
@@ -333,7 +365,7 @@ func (w Worker) Run(ctx context.Context) {
 		}
 		if time.Since(last) > 10*time.Second {
 			if e := w.schedule(ctx); e != nil {
-				log.Printf("schedule: %v", e)
+				slog.Error("indexing scheduling failed", "error",safeLogError(e))
 			}
 			last = time.Now()
 		}
@@ -347,7 +379,7 @@ func (w Worker) Run(ctx context.Context) {
 			continue
 		}
 		if e != nil {
-			log.Printf("claim: %v", e)
+			slog.Error("indexing job claim failed", "error",safeLogError(e))
 			select {
 			case <-ctx.Done():
 				return
@@ -359,7 +391,7 @@ func (w Worker) Run(ctx context.Context) {
 		e = w.process(c, j)
 		cancel()
 		if e != nil {
-			log.Printf("job %d failed: %v", j.ID, e)
+			logger(jobLogContext(ctx,j)).Error("indexing job failed", "error",safeLogError(e))
 			f, done := context.WithTimeout(context.Background(), 5*time.Second)
 			w.fail(f, j, e)
 			done()

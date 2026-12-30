@@ -58,9 +58,9 @@ func (s *PublicRegistry) cdfSearch(ctx context.Context,d Dog)(map[string]bool,er
 	b,e:=newDutchBrowser(ctx,s)
 	if e!=nil{return nil,e}
 	defer b.close()
-	if e=s.browserAction(ctx,func(c context.Context)error{return b.navigateRegistryPage(c,cdfDirectory)});e!=nil{return nil,e}
+	if e=s.browserActionNamed(ctx,"open-search",func(c context.Context)error{return b.navigateRegistryPage(c,cdfDirectory)});e!=nil{return nil,e}
 	var doc *html.Node
-	e=s.browserAction(ctx,func(c context.Context)error{
+	e=s.browserActionNamed(ctx,"search-name",func(c context.Context)error{
 		var err error
 		doc,err=b.cdfSubmit(c,name,d)
 		return err

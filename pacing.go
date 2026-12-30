@@ -139,6 +139,7 @@ func (g *sourceGate) acquire(ctx context.Context) (sourceReservation, error) {
 			return r, err
 		}
 		if until.IsZero() {
+			logger(ctx).Debug("source gate acquired","gate_id",max(g.ID,1),"previous_failures",r.failures)
 			return r, nil
 		}
 		if wait <= 0 {
@@ -147,8 +148,10 @@ func (g *sourceGate) acquire(ctx context.Context) (sourceReservation, error) {
 		// Sleep for a normal inter-request gap, but requeue a job rather than
 		// occupying its lease during a long Retry-After or another worker's lease.
 		if wait > g.Pacing.Max+time.Second {
+			logger(ctx).Warn("source gate cooldown active","gate_id",max(g.ID,1),"resume_at",until,"wait",wait)
 			return r, &sourceDeferred{until}
 		}
+		logger(ctx).Debug("waiting for source request gap","gate_id",max(g.ID,1),"wait",wait)
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
@@ -161,6 +164,7 @@ func (g *sourceGate) acquire(ctx context.Context) (sourceReservation, error) {
 
 func (g *sourceGate) finish(ctx context.Context, r sourceReservation, delay time.Duration, failures int) error {
 	delay = max(delay, g.Pacing.gap())
+	if failures > 0 {logger(ctx).Warn("source backoff scheduled","gate_id",max(g.ID,1),"delay",delay,"failures",failures)}else{logger(ctx).Info("source request gap scheduled","gate_id",max(g.ID,1),"delay",delay)}
 	if g.DB != nil {
 		// Compare revision to ensure an expired reservation cannot release a
 		// newer worker's reservation. Round up to avoid shortening the cooldown.

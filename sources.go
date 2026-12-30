@@ -31,6 +31,13 @@ func (c Connector) fetch(ctx context.Context, d Dog, offspring bool) (recordsOut
 	if c.Base == "" {
 		return nil, nil
 	}
+	l:=logger(ctx).With("source","authorised-api","offspring",offspring)
+	start:=time.Now()
+	status:=0
+	l.Info("authorised API lookup started")
+	defer func(){
+		if err!=nil{l.Warn("authorised API lookup failed","status",status,"duration",time.Since(start),"error",safeLogError(err))}else{l.Info("authorised API lookup completed","status",status,"records",len(recordsOut),"duration",time.Since(start))}
+	}()
 	u, e := url.Parse(strings.TrimRight(c.Base, "/"))
 	if e != nil {
 		return nil, e
@@ -83,7 +90,7 @@ func (c Connector) fetch(ctx context.Context, d Dog, offspring bool) (recordsOut
 	// Use a short independent context even when a request is cancelled; the
 	// reservation must record the cooldown before another dog may be fetched.
 	defer func() {
-		finishCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if finishErr := c.Gate.finish(finishCtx, reservation, delay, failures); finishErr != nil {
 			err = errors.Join(err, fmt.Errorf("save online source cooldown: %w", finishErr))
@@ -101,6 +108,7 @@ func (c Connector) fetch(ctx context.Context, d Dog, offspring bool) (recordsOut
 		return nil, fmt.Errorf("authorised API request failed: %w", e)
 	}
 	defer resp.Body.Close()
+	status=resp.StatusCode
 	if resp.StatusCode != 200 {
 		retry := retryAfter(resp.Header.Get("Retry-After"), time.Now())
 		if resp.StatusCode == 429 || resp.StatusCode >= 500 || resp.StatusCode == 401 || resp.StatusCode == 403 || retry > 0 {

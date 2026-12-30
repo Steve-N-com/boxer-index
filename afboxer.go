@@ -223,6 +223,7 @@ func (s *PublicRegistry) afPage(ctx context.Context, path string, q url.Values, 
 	key := path
 	if len(q) > 0 { key += "?"+q.Encode() }
 	if page, ok := s.afCache[key]; ok && time.Now().Before(page.until) {
+		logger(ctx).Debug("AFBoxer listing cache hit","records",len(page.records))
 		return page.records,nil
 	}
 	doc,e := s.get(ctx,path,q)
