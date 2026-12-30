@@ -136,6 +136,7 @@ func (a App) routes() http.Handler {
 	m.HandleFunc("GET /api/jobs", a.jobs)
 	m.HandleFunc("GET /api/conflicts", a.conflicts)
 	m.HandleFunc("POST /api/conflicts/{id}/ack", a.ack)
+	m.HandleFunc("POST /api/conflicts/{id}/resolve", a.resolveReview)
 	m.HandleFunc("GET /api/sources", a.sources)
 	m.HandleFunc("POST /api/import", a.importFile)
 	f, _ := fs.Sub(assets, "web")
@@ -457,36 +458,26 @@ func (a App) jobs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, list)
 }
 func (a App) conflicts(w http.ResponseWriter, r *http.Request) {
-	rows, e := a.DB.QueryContext(r.Context(), `SELECT id,COALESCE(dog_id,0),source,source_id,reason,payload,created_at FROM conflicts WHERE NOT resolved ORDER BY created_at DESC LIMIT 200`)
-	if e != nil {
-		a.fail(w, e)
-		return
+	ctx:=r.Context()
+	rows,e:=a.DB.QueryContext(ctx,"SELECT "+reviewCols+" FROM conflicts WHERE NOT resolved ORDER BY created_at DESC LIMIT 200")
+	if e!=nil{a.fail(w,e);return}
+	list:=[]reviewItem{}
+	for rows.Next(){
+		c,e:=scanReview(rows)
+		if e!=nil{rows.Close();a.fail(w,e);return}
+		list=append(list,c)
 	}
-	defer rows.Close()
-	list := []map[string]any{}
-	for rows.Next() {
-		var id, dog int64
-		var s, sid, reason string
-		var raw []byte
-		var t time.Time
-		if e = rows.Scan(&id, &dog, &s, &sid, &reason, &raw, &t); e != nil {
-			a.fail(w, e)
-			return
-		}
-		list = append(list, map[string]any{"id": id, "dog_id": dog, "source": s, "source_id": sid, "reason": reason, "payload": json.RawMessage(raw), "created_at": t})
-	}
-	if e = rows.Err(); e != nil {
-		a.fail(w, e)
-		return
-	}
-	writeJSON(w, 200, list)
+	e=rows.Err();rows.Close()
+	if e!=nil{a.fail(w,e);return}
+	for i:=range list{if e=prepareReview(ctx,a.DB,&list[i]);e!=nil{a.fail(w,e);return}}
+	writeJSON(w,200,list)
 }
 func (a App) ack(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
 		return
 	}
-	res, e := a.DB.ExecContext(r.Context(), "UPDATE conflicts SET resolved=true WHERE id=$1", id)
+	res, e := a.DB.ExecContext(r.Context(), "UPDATE conflicts SET resolved=true,resolution='acknowledged',resolved_at=now() WHERE id=$1 AND NOT resolved", id)
 	if e != nil {
 		a.fail(w, e)
 		return

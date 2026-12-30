@@ -7,3 +7,12 @@
 .brand{flex-direction:column;justify-content:center;text-align:center;gap:10px}
 .brand-logo{display:block;width:148px;height:auto;aspect-ratio:11/8;object-fit:contain;flex-shrink:0;padding:8px;background:#f8f2e7;border-radius:12px}
 @media(max-width:760px){.brand{flex-direction:row;justify-content:flex-start;text-align:left;gap:12px}.brand-logo{width:72px;padding:4px;border-radius:8px}}
+
+/* Conflict review: both values remain visible before an explicit decision. */
+.review-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+.review-choice{border:1px solid currentColor;border-color:rgba(127,127,127,.3);border-radius:8px;padding:14px;min-width:0;overflow-wrap:anywhere}
+.review-choice h4,.conflict h4{margin:0 0 8px;font-size:.86rem}
+.review-value{display:block;font-size:1.05rem;margin-bottom:8px}
+.review-evidence{font-size:.85rem;overflow-wrap:anywhere;margin:8px 0}
+.review-actions{margin:12px 0}
+@media(max-width:650px){.review-choices{grid-template-columns:1fr}}

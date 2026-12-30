@@ -166,7 +166,20 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		l.Warn("indexing job skipped", "reason", "lease no longer active")
 		return nil
 	}
-	if ambiguous {
+	// Strongly anchored reports may disagree on fields even though the
+	// conservative candidate matcher refuses to import their full record.
+	knownDog,e:=dogByID(ctx,tx,d.ID)
+	if e!=nil{return e}
+	unanchored:=false
+	for _,s:=range all {
+		anchored,err:=reviewAnchor(ctx,tx,d.ID,s.Source,s.Record.Ref)
+		if err!=nil{return err}
+		if !anchored{unanchored=true}
+		if anchored{
+			if e=recordValueConflicts(ctx,tx,knownDog,s.Source,s.Record,"name","dob","sex","colour","registration");e!=nil{return e}
+		}
+	}
+	if ambiguous && unanchored {
 		if e = conflict(ctx, tx, d.ID, "lookup", fmt.Sprint(d.ID), "ambiguous or insufficient identity evidence", all); e != nil {
 			return e
 		}
