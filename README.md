@@ -40,7 +40,7 @@ All data is stored in the named PostgreSQL volume.
 
 ## Docker Swarm deployment
 
-The example uses the user's existing `traefik_proxy` overlay and the host `boxer-index.swarm.r1`. Change router labels, network, entry point and hostname to match your Traefik configuration. TLS must be configured on Traefik; this stack does not provision certificates. The DB is on a separate internal overlay with no published port.
+The example uses an external `traefik_proxy` overlay. Set `BOXER_HOSTNAME` to your own DNS hostname; the default `boxer-index.example.com` is a documentation placeholder. Change the router labels, network and entry point as needed to match your Traefik configuration. TLS must be configured on Traefik; this stack does not provision certificates. The DB is on a separate internal overlay with no published port.
 
 ### Published container images
 
@@ -92,12 +92,14 @@ printf 'Application admin password: %s\n' "$apppass"
 unset dbpass apppass
 
 export BOXER_IMAGE=ghcr.io/steve-n-com/boxer-index:latest
+# Replace this example hostname with your own DNS hostname.
+export BOXER_HOSTNAME=boxer-index.example.com
 docker stack deploy --with-registry-auth -c stack.yml boxer
 ```
 
 The stack connects directly to the bundled `db` service at `postgres://boxer@db:5432/boxer?sslmode=disable`. Both services use the existing `boxer_db_password` secret; the app adds the password to its connection URL internally. No separate database URL secret is needed. When upgrading an existing deployment, keep the current database password and volume, and deploy the updated stack with an image containing this change. The old `boxer_database_url` secret can be removed once no services use it.
 
-Alternatively use Portainer: create the external secrets, label the DB node, paste/upload `stack.yml`, set BOXER_IMAGE to the desired published image tag, and deploy. Open your configured HTTPS hostname and log in as admin.
+Alternatively use Portainer: create the external secrets, label the DB node, paste/upload `stack.yml`, set `BOXER_IMAGE` to the desired published image tag and `BOXER_HOSTNAME` to your DNS hostname in the stack environment variables, and deploy. Open your configured HTTPS hostname and log in as admin.
 
 PostgreSQL uses `sslmode=disable` inside the isolated database overlay in these examples. For stricter network confidentiality, use encrypted overlay networking and/or configure PostgreSQL TLS with a verified certificate and update DATABASE_URL. Only deploy on a trusted network; the app is authenticated but designed for one private administrator, not multi-tenant use.
 
