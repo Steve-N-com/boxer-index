@@ -336,3 +336,27 @@ API clients can request `GET /api/dogs?q=...&page=1&page_size=50` or
 one-based, with an empty result represented by page 1 of 1. Page sizes must
 be 1–200. Requests without either pagination parameter retain the legacy
 array response and its original limit (200 dogs or 300 jobs).
+
+### Pedigree visualization
+
+Open **Pedigree** in the navigation and search for an indexed dog, or use
+**Visualize pedigree** from a dog's details (or **Pedigree** in the dog list).
+Choose ancestor and offspring generation limits independently (0–100;
+default 3 ancestors and 2 offspring generations). Zero hides that direction.
+The graph queries the existing indexed data only; it does not initiate
+additional source requests. Every canonical dog is displayed once, with all
+known sire and dam links between displayed dogs. Same-name dogs with distinct
+canonical IDs remain separate. The displayed generation distance is the
+shortest path from the selected dog; shared ancestors may be positioned
+higher to keep all parent-to-child arrows flowing downwards.
+
+Scroll or drag to pan, zoom in/out, fit the graph, or center the selected dog.
+Hover/focus a card to highlight direct connections. Click the dog name for
+details or its center icon to make it the selected dog. The URL retains
+generation settings. A graph with more than 1,500 dogs is rejected with a
+message to reduce the generation limits (no silent truncation).
+
+The authenticated endpoint
+`GET /api/dogs/{id}/pedigree?up=3&down=2` returns the root ID, requested depths,
+unique nodes with shortest generation distances, and parent-child edges
+identified by canonical dog IDs and sire/dam roles.

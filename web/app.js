@@ -83,9 +83,10 @@ function reviewCard(c){
  return '<article class="conflict"><h3>'+esc(field||c.reason)+'</h3><div class="actions">'+pill('review')+(c.dog_id?dogLink(c.dog_id,c.dog_name||'Dog #'+c.dog_id):'')+'<span class="source-tag">'+esc(c.source)+' / '+esc(c.source_id)+'</span></div><p>'+esc(c.explanation)+'</p>'+compare+candidates+choice+'<details><summary>Raw source evidence</summary><pre>'+esc(JSON.stringify(c.payload,null,2))+'</pre></details></article>';
 }
 async function render(){
+ if(typeof pedigree!=='undefined')pedigree.dispose();
  const token=++viewToken,hash=location.hash.slice(1)||'overview',page=hash.split('/')[0],target=$('#view');
  const section=page==='dog'?'dogs':page;
- const titles={overview:'Overview',dogs:'Dogs',roots:'Indexing roots',sources:'Data sources',jobs:'Indexing queue',review:'Review conflicts'};
+ const titles={overview:'Overview',dogs:'Dogs',roots:'Indexing roots',pedigree:'Pedigree',sources:'Data sources',jobs:'Indexing queue',review:'Review conflicts'};
  document.querySelectorAll('nav a').forEach(el=>el.classList.toggle('active',el.dataset.nav===section));
  $('#breadcrumb').textContent='Workspace / '+(titles[section]||'Overview');
  try{
@@ -103,12 +104,14 @@ async function render(){
   }else if(page==='dog'){
    const id=Number(hash.split('/')[1]);const data=await api('dogs/'+id);if(token!==viewToken)return;const d=data.dog;sourceLocations=data.source_locations||[];
    const node=(p,role)=>p?'<a class="tree-node" href="#dog/'+p.id+'"><small>'+role+'</small><strong>'+esc(p.name)+'</strong><small>'+esc(p.dob||'Unknown birth date')+'</small></a>':'<div class="tree-node"><small>'+role+'</small><strong>Unknown</strong></div>';
-   html=pageHead(d.name,'Dog #'+d.id+' · '+(d.sex==='M'?'Male':d.sex==='F'?'Female':'Unknown sex'),'<button class="primary" data-edit="'+d.id+'">'+(data.root?'Configure indexing':'Index this dog')+'</button>')+
+   html=pageHead(d.name,'Dog #'+d.id+' · '+(d.sex==='M'?'Male':d.sex==='F'?'Female':'Unknown sex'),'<div class="actions"><a class="secondary" href="#pedigree/'+d.id+'">Visualize pedigree</a><button class="primary" data-edit="'+d.id+'">'+(data.root?'Configure indexing':'Index this dog')+'</button></div>')+
    '<div class="grid2"><div class="panel"><h2>Dog details</h2><div class="detail-grid"><div><small>Date of birth</small>'+esc(d.dob||'Unknown')+'</div><div><small>Colour</small>'+esc(d.colour||'Unknown')+'</div></div><h2>Registrations</h2>'+ (d.registrations.length?table(['Registry','Number'],d.registrations.map(r=>[esc(r.registry.toUpperCase()),esc(r.registration.toUpperCase())])):empty('No verified registration'))+'</div>'+
    '<div class="panel"><h2>Parentage</h2><p class="sub">Select a parent to continue through the pedigree.</p><div class="parent-tree"><div class="tree-node current"><small>Selected dog</small><strong>'+esc(d.name)+'</strong></div><div class="connector"></div><div class="tree-parents">'+node(data.parents.sire,'Sire')+node(data.parents.dam,'Dam')+'</div></div></div></div>'+
    '<div class="panel"><h2>Indexed offspring ('+data.children.length+')</h2>'+(data.children.length?table(['Name','Birth date','Sex'],data.children.map(x=>[dogLink(x.id,x.name),esc(x.dob||'—'),esc(x.sex||'—')])):empty('No indexed offspring. Enable offspring indexing to look for descendants.'))+'</div>'+
    '<div class="panel"><h2>Source links and files ('+sourceLocations.length+')</h2><div id="source-locations"></div></div>'+
    '<div class="panel"><h2>Source evidence ('+data.observations.length+')</h2>'+ (data.observations.length?data.observations.map(o=>'<div class="conflict"><details><summary><strong>'+esc(o.source)+'</strong> · '+esc(o.source_id)+' <span class="source-tag">'+esc(date(o.observed_at))+'</span></summary><pre>'+esc(JSON.stringify(o.payload,null,2))+'</pre></details></div>').join(''):empty('No verified source observations yet.'))+'</div>';
+  }else if(page==='pedigree'){
+   html=pedigree.page(hash);
   }else if(page==='roots'){
    const roots=await api('roots');if(token!==viewToken)return;html=pageHead('Indexing roots','Choose exactly which dogs and family branches to follow.','<button class="primary" data-add>＋ Index a dog</button>')+rootCards(roots);
   }else if(page==='sources'){
@@ -123,6 +126,7 @@ async function render(){
    html=pageHead('Review conflicts','Compare the indexed value with the source report and choose which value to keep. Unverified identities and invalid pedigree links cannot be accepted automatically.')+'<div class="panel">'+(rows.length?rows.map(reviewCard).join(''):empty('No unresolved conflicts.'))+'</div>';
   }else{html=pageHead('Page not found','Choose a page from the navigation.')}
   if(token!==viewToken)return;target.innerHTML=html;if(sourceLocations!==null)renderSourceLocations($('#source-locations'),sourceLocations);
+  if(page==='pedigree'){await pedigree.mount(hash,token)}
   if(page==='dogs'){
    $('#dog-search')?.addEventListener('input',()=>{
     clearTimeout(searchTimer);
@@ -143,7 +147,7 @@ async function loadDogs(){
   if(token!==viewToken||request!==dogRequest||!$('#dog-results'))return;
   dogList.page=result.page;
   const rows=result.items;
-  $('#dog-results').innerHTML=(rows.length?table(['Name','Date of birth','Sex','Colour','Indexing'],rows.map(d=>[dogLink(d.id,d.name),esc(d.dob||'—'),esc(d.sex||'—'),esc(d.colour||'—'),'<button class="secondary" data-edit="'+d.id+'">Configure</button>'])):empty('No dogs match this search.'))+pagination(result,'dogs');
+  $('#dog-results').innerHTML=(rows.length?table(['Name','Date of birth','Sex','Colour','Indexing'],rows.map(d=>[dogLink(d.id,d.name),esc(d.dob||'—'),esc(d.sex||'—'),esc(d.colour||'—'),'<div class="actions"><a class="secondary" href="#pedigree/'+d.id+'">Pedigree</a><button class="secondary" data-edit="'+d.id+'">Configure</button></div>'])):empty('No dogs match this search.'))+pagination(result,'dogs');
  }catch(e){if(token===viewToken&&request===dogRequest){notice(e.message,true);if($('#dog-results'))$('#dog-results').innerHTML=empty(e.message)}}
 }
 function rootDialog(r=defaults,d=null,dutchURL="",cdfURL="",sccURL=""){
