@@ -34,12 +34,34 @@ jobs:
           check-latest: true
       - run: go vet ./...
       - run: go test -race -v ./...
-      - name: Test JavaScript-rendered registry search
-        run: |
-          if command -v chromium-browser >/dev/null || command -v chromium >/dev/null || command -v google-chrome >/dev/null; then
-            TEST_CHROMIUM=1 go test -run '^TestDutchBrowserRenderedSearch$' -v ./...
-          else
-            echo "::warning::Chromium not installed; rendered search smoke test skipped"
-          fi
       - run: node --check web/app.js
+      - name: Validate deployment configuration
+        run: |
+          docker stack config --compose-file stack.yml >/dev/null
+          POSTGRES_PASSWORD=ci_test_password APP_PASSWORD=ci_test_password docker compose config --quiet
       - run: docker build --pull -t boxer-index:test .
+      - name: Test Chromium in an isolated Docker Swarm service
+        shell: bash
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/boxer-browser-test" .
+          chmod 755 "$RUNNER_TEMP/boxer-browser-test"
+          docker swarm init --advertise-addr "$(hostname -I | awk '{print $1}')"
+          trap 'docker service logs boxer-ci-browser || true; docker service rm boxer-ci-browser || true; docker swarm leave --force' EXIT
+          docker network create --driver overlay --internal --attachable boxer-ci-registry-browser
+          docker service create --detach --name boxer-ci-browser \
+            --network boxer-ci-registry-browser --user 65532:65532 --cap-drop ALL \
+            --read-only --mount type=tmpfs,destination=/tmp,tmpfs-size=536870912 \
+            --limit-memory 768M --no-healthcheck --env REGISTRY_BROWSER_ISOLATED=1 \
+            boxer-index:test registry-browser
+          for i in $(seq 1 30); do
+            if docker service ps boxer-ci-browser --filter desired-state=running --format '{{.CurrentState}}' | grep -q '^Running'; then
+              break
+            fi
+            sleep 2
+          done
+          docker service ps boxer-ci-browser
+          docker run --rm --network boxer-ci-registry-browser \
+            -e DUTCH_BROWSER_ADDR=boxer-ci-browser:9230 -e TEST_CHROMIUM=1 \
+            -v "$RUNNER_TEMP/boxer-browser-test:/test:ro" \
+            --entrypoint /test boxer-index:test -test.run '^TestDutchBrowserRenderedSearch$' -test.v

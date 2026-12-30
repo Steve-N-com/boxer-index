@@ -523,6 +523,12 @@ func (a App) importFile(w http.ResponseWriter, r *http.Request) {
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if len(os.Args) == 2 && os.Args[1] == "registry-browser" {
+		if e := serveRegistryBrowser(ctx); e != nil {
+			log.Fatal(e)
+		}
+		return
+	}
 	dsn, e := databaseDSN()
 	if e != nil {
 		log.Fatal(e)

@@ -200,12 +200,12 @@ func TestDutchAutomaticOffspringIntegration(t *testing.T) {
 
 func TestDutchBrowserRenderedSearch(t *testing.T) {
 	if os.Getenv("TEST_CHROMIUM") != "1" {
-		t.Skip("set TEST_CHROMIUM=1 with working sandboxed Chromium to test browser integration")
+		t.Skip("set TEST_CHROMIUM=1 with working Chromium or an isolated browser service to test browser integration")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	controls := `<div id="searchBox"><input class="query-form-control"><button class="btn-search">Zoeken</button></div>`
-	script := `<script>document.querySelector('.btn-search').onclick=()=>{const q=document.querySelector('.query-form-control').value;if(location.pathname==='/'){location.href='/Home/Search?q='+encodeURIComponent(q);return;}draw(q);};function draw(q){const p=document.querySelector('#tblResults_processing');p.style.display='block';fetch('/results?q='+encodeURIComponent(q)).then(r=>r.json()).then(data=>{document.querySelector('#tblResults tbody').innerHTML=data.rows;document.querySelector('#tblResults_info').textContent=data.info;p.style.display='none';});}if(location.pathname!=='/')draw(new URLSearchParams(location.search).get('q'));</script>`
+	script := `<script>document.querySelector('.btn-search').onclick=()=>{const q=document.querySelector('.query-form-control').value;if(location.pathname==='/'){location.href='/Home/Search?q='+encodeURIComponent(q);return;}draw(q);};function draw(q){const p=document.querySelector('#tblResults_processing');p.style.display='block';fetch('/results',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'q='+encodeURIComponent(q)}).then(r=>r.json()).then(data=>{document.querySelector('#tblResults tbody').innerHTML=data.rows;document.querySelector('#tblResults_info').textContent=data.info;p.style.display='none';});}if(location.pathname!=='/')draw(new URLSearchParams(location.search).get('q'));</script>`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/robots.txt":
@@ -213,14 +213,21 @@ func TestDutchBrowserRenderedSearch(t *testing.T) {
 			fmt.Fprint(w, "User-agent: *\n")
 		case "/":
 			w.Header().Set("Content-Type", "text/html")
+			http.SetCookie(w, &http.Cookie{Name: "fixture", Value: "valid", Path: "/"})
 			fmt.Fprint(w, controls+script)
 		case "/Home/Search":
 			w.Header().Set("Content-Type", "text/html")
 			fmt.Fprint(w, controls+`<table id="tblResults"><thead><tr><th>Stamboeknr.</th><th>Naam</th><th>Geslacht</th><th>Geboortedatum</th><th>Ras</th></tr></thead><tbody></tbody></table><div id="tblResults_info"></div><div id="tblResults_processing">Bezig...</div>`+script)
 		case "/results":
+			cookie, err := r.Cookie("fixture")
+			if err != nil || cookie.Value != "valid" || r.Method != "POST" || r.ParseForm() != nil {
+				t.Error("fixture request lost cookie or POST data")
+				w.WriteHeader(400)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			rows, info := dutchRootRow, "1 tot 1 van 1 resultaten"
-			if r.URL.Query().Get("q") == "not a dog" {
+			if r.Form.Get("q") == `not a "dog"` {
 				rows, info = `<tr><td colspan="5" class="dataTables_empty">Geen resultaten om weer te geven, gebruik de zoekvelden om te zoeken</td></tr>`, ""
 			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"rows": rows, "info": info})
@@ -241,13 +248,13 @@ func TestDutchBrowserRenderedSearch(t *testing.T) {
 	if e = s.browserAction(ctx, b.open); e != nil {
 		t.Fatal(e)
 	}
-	for _, q := range []string{"not a dog", "Example Boxer"} {
+	for _, q := range []string{`not a "dog"`, "Example Boxer"} {
 		var doc *html.Node
 		if e = s.browserAction(ctx, func(c context.Context) error { var err error; doc, err = b.search(c, q); return err }); e != nil {
 			t.Fatal(e)
 		}
 		found, e := dutchSearchCandidates(doc, Dog{Name: "Example Boxer"}, false)
-		if e != nil || (q == "not a dog" && len(found) != 0) || (q == "Example Boxer" && len(found) != 1) {
+		if e != nil || (q == `not a "dog"` && len(found) != 0) || (q == "Example Boxer" && len(found) != 1) {
 			t.Fatalf("search %s: %v %v", q, found, e)
 		}
 	}

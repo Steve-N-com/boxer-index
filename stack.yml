@@ -35,6 +35,7 @@ services:
       DATABASE_URL: postgres://boxer@db:5432/boxer?sslmode=disable
       DATABASE_PASSWORD_FILE: /run/secrets/boxer_db_password
       PUBLIC_REGISTRIES: ${PUBLIC_REGISTRIES:-}
+      DUTCH_BROWSER_ADDR: registry-browser:9230
       SOURCE_API_URL: ${SOURCE_API_URL:-}
       SOURCE_API_MIN_DELAY: ${SOURCE_API_MIN_DELAY:-10s}
       SOURCE_API_MAX_DELAY: ${SOURCE_API_MAX_DELAY:-20s}
@@ -44,6 +45,7 @@ services:
     networks:
       - database
       - traefik_proxy
+      - registry_browser
     deploy:
       replicas: 1
       restart_policy:
@@ -61,10 +63,43 @@ services:
         - "traefik.http.routers.boxer-index.tls=true"
         - "traefik.http.routers.boxer-index.service=boxer-index"
         - "traefik.http.services.boxer-index.loadbalancer.server.port=8080"
+  # No host mounts, database network, credentials, published ports, or
+  # external egress. HTTP requests are fulfilled by the application.
+  registry-browser:
+    image: ${BOXER_IMAGE:-ghcr.io/steve-n-com/boxer-index:latest}
+    command: ["registry-browser"]
+    environment:
+      REGISTRY_BROWSER_ISOLATED: "1"
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    volumes:
+      - type: tmpfs
+        target: /tmp
+        tmpfs:
+          size: 536870912
+    networks:
+      - registry_browser
+    healthcheck:
+      disable: true
+    deploy:
+      replicas: ${REGISTRY_BROWSER_REPLICAS:-1}
+      resources:
+        limits:
+          memory: 768M
+      restart_policy:
+        condition: any
+        delay: 5s
+      labels:
+        - "traefik.enable=false"
 volumes:
   boxer-db:
 networks:
   database:
+    driver: overlay
+    internal: true
+  registry_browser:
     driver: overlay
     internal: true
   traefik_proxy:
