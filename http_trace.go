@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -136,6 +135,40 @@ func traceHTMLText(data []byte) string {
 	walk(doc)
 	return buf.String()
 }
+// Match all overlaps, including URL/form and JSON encodings. The mask is
+// sized from the bounded diagnostic text, not the number of credentials.
+// Only constant markers and bytes from the diagnostic text enter the result.
+func traceRedactValues(msg string, sensitive []string) string {
+	if msg=="" || len(sensitive)==0{return msg}
+	mask:=make([]bool,len(msg))
+	mark:=func(value string) {
+		if value=="" || len(value)>len(msg){return}
+		for offset:=0;offset<=len(msg)-len(value); {
+			index:=strings.Index(msg[offset:],value)
+			if index<0{break}
+			start:=offset+index
+			for i:=start;i<start+len(value);i++{mask[i]=true}
+			offset=start+1
+		}
+	}
+	for _,value:=range sensitive {
+		if value==""{continue}
+		mark(value)
+		mark(url.QueryEscape(value))
+		mark(url.PathEscape(value))
+		if encoded,e:=json.Marshal(value);e==nil && len(encoded)>=2 {
+			mark(string(encoded[1:len(encoded)-1]))
+		}
+	}
+	var out strings.Builder
+	for i:=0;i<len(msg); {
+		if !mask[i]{out.WriteByte(msg[i]);i++;continue}
+		out.WriteString("[redacted]")
+		for i<len(msg) && mask[i]{i++}
+	}
+	return out.String()
+}
+
 func traceErrorPreview(sample []byte, media string, sensitive []string) string {
 	if len(sample)==0{return ""}
 	var msg string
@@ -149,16 +182,10 @@ func traceErrorPreview(sample []byte, media string, sensitive []string) string {
 	case media=="text/plain":msg=string(sample)
 	default:return "[non-text error body omitted]"
 	}
-	// Scrub exact request-derived values, including URL/form encoded forms.
-	// Longest first avoids leaving partial credentials in overlapping values.
-	var variants []string
-	for _,v:=range sensitive {if v!=""{variants=append(variants,v,url.QueryEscape(v),url.PathEscape(v));if encoded,e:=json.Marshal(v);e==nil && len(encoded)>=2{variants=append(variants,string(encoded[1:len(encoded)-1]))}}}
-	sort.Slice(variants,func(i,j int)bool{return len(variants[i])>len(variants[j])})
-	// One-pass replacement prevents later short values from changing redaction markers.
-	args:=make([]string,0,len(variants)*2)
-	seen:=map[string]bool{}
-	for _,v:=range variants {if !seen[v]{seen[v]=true;args=append(args,v,"[redacted]")}}
-	if len(args)>0{msg=strings.NewReplacer(args...).Replace(msg)}
+	// Mark matching spans in the response text, then copy only unmarked
+	// response bytes. Credential strings themselves are never copied into
+	// an output buffer or passed to a string replacer that generates logs.
+	msg=traceRedactValues(msg,sensitive)
 	msg=strings.Join(strings.Fields(msg)," ")
 	msg=logHeader.ReplaceAllString(msg,"[redacted-header]")
 	msg=logBearer.ReplaceAllString(msg,"[redacted-credential]")

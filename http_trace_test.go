@@ -109,3 +109,23 @@ func TestTraceNoReadOutsideErrorAndPreservesReadErrors(t *testing.T) {
 		})
 	}
 }
+
+
+// Credential patterns may overlap or occur in escaped server error messages.
+// A redaction marker must not be reprocessed by subsequent short patterns.
+func TestTraceRedactValues(t *testing.T) {
+	for _,test:=range []struct{
+		message string
+		values []string
+		want string
+	}{
+		{"prefix abcdef suffix",[]string{"abc","cdef"},"prefix [redacted] suffix"},
+		{"aaaa",[]string{"aaa"},"[redacted]"},
+		{"ok secret%2Fvalue secret%20value secret+value",[]string{"secret/value","secret value"},"ok [redacted] [redacted] [redacted]"},
+		{`error \"secret\"`,[]string{`"secret"`},"error [redacted]"},
+		{"redacted token",[]string{"token","redacted"},"[redacted] [redacted]"},
+		{"no secrets",[]string{"","too-long-to-match"},"no secrets"},
+	}{
+		if got:=traceRedactValues(test.message,test.values);got!=test.want{t.Errorf("traceRedactValues(%q)=%q, want %q",test.message,got,test.want)}
+	}
+}
