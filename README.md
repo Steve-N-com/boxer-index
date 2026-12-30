@@ -152,7 +152,15 @@ GET {base}/search?name=...&dob=...&registry=...&registration=...
 GET {base}/offspring?name=...&dob=...&registry=...&registration=...
 ```
 
-Both return HTTP 200 and a JSON array in the same format as the import records (empty array for no result). Search returns candidates for the selected dog; offspring returns its direct offspring with a verifiable sire/dam reference (same stable source ID, registry and number, or same name and birth date). Only the first known registry is sent. Include all relevant records in a response; paging is not implemented. Results are capped at 10,000 rows and 8 MiB per request, HTTP timeout 30 seconds; each job has a two-minute maximum runtime. Redirects are rejected. The worker runs serially, retries failed calls and queries offspring only within the configured depth. No live source is configured by default. In Swarm, if a token is required create an external secret, mount it and set SOURCE_API_TOKEN_FILE to its path. Keep tokens out of images and Git.
+Both return HTTP 200 and a JSON array in the same format as the import records (empty array for no result). Search returns candidates for the selected dog; offspring returns its direct offspring with a verifiable sire/dam reference (same stable source ID, registry and number, or same name and birth date). Only the first known registry is sent. Include all relevant records in a response; paging is not implemented. Results are capped at 10,000 rows and 8 MiB per request, HTTP timeout 30 seconds; each job has a four-minute maximum runtime. Redirects are rejected. The worker runs serially, retries failed calls and queries offspring only within the configured depth. No live source is configured by default. In Swarm, if a token is required create an external secret, mount it and set SOURCE_API_TOKEN_FILE to its path. Keep tokens out of images and Git.
+
+### Polite online retrieval
+
+The authorised connector deliberately takes its time: by default, after each online request completes, it waits a randomly selected **10–20 seconds** before the next request, including from dog searches to offspring lookups. A shared PostgreSQL request gate permits only one in-flight request across workers using the same Boxer Index database and retains the cooldown across restarts. A crashed request leaves a conservative reservation until the HTTP timeout plus maximum gap and a small safety margin have elapsed. Local-file-only indexing is not rate-limited.
+
+Set `SOURCE_API_MIN_DELAY` and `SOURCE_API_MAX_DELAY` to Go duration strings (e.g. `20s` and `45s`) to match the provider's limits. Supported values satisfy 5s ≤ minimum ≤ maximum ≤ 60s; invalid settings fail startup. Never use a faster setting than the provider permits. HTTP 429, server errors (5xx) and network failures slow the entire adapter with exponential cooldowns from 1 minute to 30 minutes. Valid `Retry-After` seconds or HTTP dates are honoured when longer, including cooldowns longer than a job lease. HTTP 401/403 pause requests for at least one hour; investigate permissions rather than trying to bypass the denial. Cooldowns do not consume retry attempts for jobs that did not send a request. The application uses an identifying `User-Agent` and never rotates identities or follows redirects to evade restrictions.
+
+The delay controls requests from Boxer Index to its configured authorised adapter, not individual upstream requests made internally by that adapter. The adapter must independently respect each provider's terms, access restrictions, robots policy where applicable, and rate limits. No direct website scraper or browser impersonation is added.
 
 ## Identity rules and limitations
 
@@ -174,6 +182,8 @@ No automatic bulk scraping of publicly searchable websites is included. Obtain a
 | LISTEN_ADDR | :8080 by default |
 | SOURCE_API_URL | Optional authorised adapter URL |
 | SOURCE_API_TOKEN / SOURCE_API_TOKEN_FILE | Optional bearer token |
+| SOURCE_API_MIN_DELAY | Minimum pause after online requests, default `10s` |
+| SOURCE_API_MAX_DELAY | Maximum random pause, default `20s` |
 
 The _FILE form takes precedence where supported. Schema creation is automatic at startup; future schema migrations will need an explicit versioning mechanism. No public sign-up, remote administration or unauthenticated API beyond a minimal health endpoint. The configured admin password is converted at startup into a randomly salted PBKDF2-HMAC-SHA256 verifier (600,000 iterations); the application retains only the verifier for authentication. Password checks are constant-time after derivation, with at most four concurrent derivations per process. Keep the existing password secret and use HTTPS at the reverse proxy; rate-limit exposed login requests there.
 

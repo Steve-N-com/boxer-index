@@ -539,7 +539,15 @@ func main() {
 	if e = tx.Commit(); e != nil {
 		log.Fatal(e)
 	}
+	pacing, e := parseSourcePacing(os.Getenv("SOURCE_API_MIN_DELAY"), os.Getenv("SOURCE_API_MAX_DELAY"))
+	if e != nil {
+		log.Fatal(e)
+	}
 	connector := newConnector(os.Getenv("SOURCE_API_URL"), secret("SOURCE_API_TOKEN"))
+	connector.Gate = &sourceGate{DB: db, Pacing: pacing}
+	if connector.Base != "" {
+		log.Printf("Online source pacing: %s to %s between requests", pacing.Min, pacing.Max)
+	}
 	a := App{DB: db, User: env("APP_USER", "admin"), Auth: auth, APIEnabled: connector.Base != ""}
 	workerDone := make(chan struct{})
 	go func() { defer close(workerDone); Worker{db, connector}.Run(ctx) }()

@@ -34,6 +34,8 @@ services:
       APP_PASSWORD_FILE: /run/secrets/boxer_app_password
       DATABASE_URL_FILE: /run/secrets/boxer_database_url
       SOURCE_API_URL: ${SOURCE_API_URL:-}
+      SOURCE_API_MIN_DELAY: ${SOURCE_API_MIN_DELAY:-10s}
+      SOURCE_API_MAX_DELAY: ${SOURCE_API_MAX_DELAY:-20s}
     secrets:
       - boxer_app_password
       - boxer_database_url
