@@ -321,3 +321,18 @@ A scheduled run (or a manual run on the default branch) creates or updates one G
 ## Scope of this initial release
 
 This initial implementation focuses on targeted indexing and identity integrity. Future work: rich multi-generation pedigree views, fuzzy/manual merge workflows, genotype/health/title ingestion, COI/AVK and mating analysis, PDF imports, additional explicitly authorised provider connectors. It is not a certified pedigree registry.
+
+### Paginated lists
+
+The Dogs and Indexing queue pages load 50 results at a time by default. Use
+First/Previous/Next/Last, the page number, or the 25/50/100/200 results-per-page
+selector to navigate all records. Dog searches count only matching dogs and
+restart on the first page. Queue refresh retains the selected page, clamping
+to the last available page if the current run changes.
+
+API clients can request `GET /api/dogs?q=...&page=1&page_size=50` or
+`GET /api/jobs?page=1&page_size=50`. Both return an object containing
+`items`, `page`, `page_size`, `total`, and `total_pages`. Pages are
+one-based, with an empty result represented by page 1 of 1. Page sizes must
+be 1–200. Requests without either pagination parameter retain the legacy
+array response and its original limit (200 dogs or 300 jobs).

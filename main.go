@@ -153,12 +153,17 @@ func (a App) status(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"dogs": dogs, "roots": roots, "queued": queued, "running": running, "failed": failed, "conflicts": conflicts, "catalogue": catalogue, "api_enabled": a.APIEnabled, "public_registries": a.Registries})
 }
 func (a App) dogs(w http.ResponseWriter, r *http.Request) {
-	v, e := searchDogs(r.Context(), a.DB, r.URL.Query().Get("q"))
+	p, e := parsePage(r, 200)
+	if e != nil {
+		problem(w, 400, e.Error())
+		return
+	}
+	result, e := listDogs(r.Context(), a.DB, r.URL.Query().Get("q"), p)
 	if e != nil {
 		a.fail(w, e)
 		return
 	}
-	writeJSON(w, 200, v)
+	writePage(w, p, result)
 }
 func (a App) detail(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
@@ -436,26 +441,17 @@ func (a App) refresh(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 func (a App) jobs(w http.ResponseWriter, r *http.Request) {
-	rows, e := a.DB.QueryContext(r.Context(), `SELECT j.id,j.root_id,j.run,j.dog_id,j.direction,j.depth,j.state,j.attempts,j.error,d.name FROM jobs j JOIN dogs d ON d.id=j.dog_id JOIN roots r ON r.dog_id=j.root_id AND r.run=j.run ORDER BY CASE j.state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 WHEN 'failed' THEN 2 ELSE 3 END,j.updated_at DESC LIMIT 300`)
+	p, e := parsePage(r, 300)
+	if e != nil {
+		problem(w, 400, e.Error())
+		return
+	}
+	result, e := listJobs(r.Context(), a.DB, p)
 	if e != nil {
 		a.fail(w, e)
 		return
 	}
-	defer rows.Close()
-	list := []Job{}
-	for rows.Next() {
-		var j Job
-		if e = rows.Scan(&j.ID, &j.RootID, &j.Run, &j.DogID, &j.Direction, &j.Depth, &j.State, &j.Attempts, &j.Error, &j.Name); e != nil {
-			a.fail(w, e)
-			return
-		}
-		list = append(list, j)
-	}
-	if e = rows.Err(); e != nil {
-		a.fail(w, e)
-		return
-	}
-	writeJSON(w, 200, list)
+	writePage(w, p, result)
 }
 func (a App) conflicts(w http.ResponseWriter, r *http.Request) {
 	ctx:=r.Context()

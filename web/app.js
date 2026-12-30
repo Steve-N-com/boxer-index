@@ -10,7 +10,38 @@ const table=(heads,rows)=>'<div class="tablewrap"><table><thead><tr>'+heads.map(
 const gen=n=>n===0?'Unlimited':n+' generation'+(n===1?'':'s');
 const date=v=>v?new Date(v).toLocaleString():'—';
 const defaults={dog_id:0,ancestors:true,ancestor_limit:0,offspring:false,offspring_limit:1,offspring_ancestors:false,enabled:true,refresh_hours:168};
-let viewToken=0,searchTimer,noticeTimer;
+let viewToken=0,searchTimer,noticeTimer,dogRequest=0;
+const dogList={page:1,size:50,query:new URLSearchParams(location.search).get('q')||''};
+const queueList={page:1,size:50};
+function pageQuery(state,query){
+ const params=new URLSearchParams({page:String(state.page),page_size:String(state.size)});
+ if(query!==undefined)params.set('q',query);
+ return params.toString();
+}
+function pagination(result,kind){
+ const page=Number(result.page),size=Number(result.page_size),total=Number(result.total),pages=Number(result.total_pages);
+ const first=total?(page-1)*size+1:0,last=Math.min(page*size,total);
+ const button=(label,n,disabled)=>'<button type="button" class="secondary" data-list="'+kind+'" data-page="'+n+'"'+(disabled?' disabled':'')+'>'+label+'</button>';
+ return '<div class="pagination" role="navigation" aria-label="'+(kind==='dogs'?'Dog list':'Indexing queue')+' pagination">'+
+ '<span class="pagination-count" role="status">'+(total?'Showing '+first.toLocaleString()+'–'+last.toLocaleString()+' of '+total.toLocaleString():'0 results')+'</span>'+
+ '<div class="pagination-controls">'+button('First',1,page<=1)+button('Previous',page-1,page<=1)+
+ '<label class="page-jump">Page <input type="number" required min="1" max="'+pages+'" value="'+page+'" data-page-jump="'+kind+'" aria-label="Page number"> of '+pages.toLocaleString()+'</label>'+
+ button('Next',page+1,page>=pages)+button('Last',pages,page>=pages)+
+ '<label class="page-size">Per page <select data-page-size="'+kind+'" aria-label="Results per page">'+[25,50,100,200].map(n=>'<option value="'+n+'"'+(n===size?' selected':'')+'>'+n+'</option>').join('')+'</select></label></div></div>';
+}
+async function setListPage(kind,page,size){
+ const state=kind==='dogs'?dogList:queueList;
+ state.page=page;
+ if(size!==undefined)state.size=size;
+ if(kind==='dogs'){clearTimeout(searchTimer);await loadDogs()}
+ else await render();
+}
+function searchDogs(){
+ clearTimeout(searchTimer);
+ const query=$('#dog-search')?.value||'';
+ if(query!==dogList.query){dogList.query=query;dogList.page=1}
+ return loadDogs();
+}
 function notice(message,error=false){const n=$('#notice');n.textContent=message;n.className='notice'+(error?' error':'');n.hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>n.hidden=true,7000)}
 function jobTable(jobs){return jobs.length?table(['Dog','Direction','Depth','Status','Attempts','Result'],jobs.map(j=>[dogLink(j.dog_id,j.name),esc(({up:'Ancestors',down:'Offspring',self:'Dog only','up-offspring':'Offspring ancestors'})[j.direction]),j.depth,pill(j.state),j.attempts,'<span class="help">'+esc(j.error||'—')+'</span>'])):empty('No indexing jobs yet. Add an indexing root to begin.')}
 function rootCards(roots){return roots.length?'<div class="root-list">'+roots.map(r=>'<article class="root-card"><div class="root-top"><div><h2>'+dogLink(r.dog_id,r.name)+'</h2><p class="help">Next refresh: '+esc(r.enabled?date(r.next_run):'Paused')+'</p></div><div class="actions">'+pill(r.enabled?'enabled':'paused')+'<button class="secondary" data-edit="'+r.dog_id+'">Configure</button><button class="secondary" data-refresh="'+r.dog_id+'" '+(r.enabled?'':'disabled')+'>↻ Index now</button></div></div><div class="root-specs"><div><small>Ancestors</small><strong>'+esc(r.ancestors?gen(r.ancestor_limit):'Off')+'</strong></div><div><small>Offspring</small><strong>'+esc(r.offspring?gen(r.offspring_limit):'Off')+'</strong></div><div><small>Refresh interval</small><strong>'+r.refresh_hours+' hours</strong></div></div></article>').join('')+'</div>':empty('No indexing roots yet. Add a Boxer to start building your pedigree database.')}
@@ -61,13 +92,13 @@ async function render(){
   const status=await api('status');if(token!==viewToken)return;$('#review-count').textContent=status.conflicts||'';
   let html='',sourceLocations=null;
   if(page==='overview'){
-   const [roots,jobs]=await Promise.all([api('roots'),api('jobs')]);if(token!==viewToken)return;
+   const [roots,jobs]=await Promise.all([api('roots'),api('jobs?page=1&page_size=8')]);if(token!==viewToken)return;
    html=pageHead('Pedigree overview','Build a connected pedigree database around the Boxers you choose.','<button class="primary" data-add>＋ Index a dog</button>')+
    '<div class="stat-grid">'+[['Indexed dogs',status.dogs,'Unique canonical records'],['Indexing roots',status.roots,'Active selections'],['Pending jobs',status.queued+status.running,status.running+' currently running'],['Review needed',status.conflicts,status.failed+' failed jobs']].map(([l,n,s])=>'<div class="stat"><small>'+esc(l)+'</small><strong>'+n+'</strong><span>'+esc(s)+'</span></div>').join('')+'</div>'+
    (status.catalogue===0&&!status.api_enabled&&!(status.public_registries||[]).some(s=>s.enabled)?'<div class="intro"><div><h2>Connect your first data source</h2><p>Import an authorised pedigree file, then choose the dogs whose family trees you want to index.</p></div><a class="primary" href="#sources">Import data</a></div>':'')+
-   '<div class="panel"><div class="panel-title"><h2>Indexing roots</h2><a class="link" href="#roots">Manage roots →</a></div>'+rootCards(roots.slice(0,4))+'</div><div class="panel"><div class="panel-title"><h2>Recent indexing work</h2><a class="link" href="#jobs">View queue →</a></div>'+jobTable(jobs.slice(0,8))+'</div>';
+   '<div class="panel"><div class="panel-title"><h2>Indexing roots</h2><a class="link" href="#roots">Manage roots →</a></div>'+rootCards(roots.slice(0,4))+'</div><div class="panel"><div class="panel-title"><h2>Recent indexing work</h2><a class="link" href="#jobs">View queue →</a></div>'+jobTable(jobs.items)+'</div>';
   }else if(page==='dogs'){
-   const q=new URLSearchParams(location.search).get('q')||'';
+   const q=dogList.query;
    html=pageHead('Dogs','Search the canonical database and explore pedigrees.','<button class="primary" data-add>＋ Index a dog</button>')+'<div class="panel"><div class="toolbar"><input id="dog-search" type="search" placeholder="Search name or registration number" value="'+esc(q)+'"><button class="secondary" id="search-button">Search</button></div><div id="dog-results"></div></div>';
   }else if(page==='dog'){
    const id=Number(hash.split('/')[1]);const data=await api('dogs/'+id);if(token!==viewToken)return;const d=data.dog;sourceLocations=data.source_locations||[];
@@ -86,15 +117,35 @@ async function render(){
    '<div class="grid2"><div class="panel"><h2>Import records</h2><p class="sub">Upload a JSON or CSV export with stable source IDs.</p><form id="import-form" class="form-section"><div class="field"><label for="source-name">Source name</label><input id="source-name" list="registry-source-names" required maxlength="80" placeholder="e.g. My pedigree files"><datalist id="registry-source-names">'+(status.public_registries||[]).map(s=>'<option value="'+esc(s.id)+'">'+esc(s.name)+'</option>').join('')+'</datalist></div><div class="field"><label for="source-file">Data file</label><input id="source-file" type="file" accept=".json,.csv" required><p class="help">Up to 20 MB request size and 50,000 records. Reusing the same source name and IDs updates existing catalogue records.</p></div><div class="field"><label class="check"><input type="checkbox" required> I have permission to use these records in my private database.</label></div><button class="primary" type="submit">Import to catalogue</button></form></div>'+
    '<div class="panel"><h2>Connected sources</h2><p class="sub">Catalogue records are not counted as indexed dogs.</p><div class="form-section">'+(sources.length?table(['Source','Records'],sources.map(s=>[esc(s.source),s.count])):empty('No source files imported.'))+'<div class="conflict"><h3>Authorised API connector</h3>'+pill(status.api_enabled?'enabled':'disabled')+'<p class="help">Configured using the SOURCE_API_URL environment variable.</p></div></div></div></div><div class="panel"><h2>Public registries</h2><p class="sub">Enable supported sources with PUBLIC_REGISTRIES only after confirming permission.</p>'+table(['Source','Status','Capabilities'],(status.public_registries||[]).map(s=>['<a href="'+esc(s.url)+'" target="_blank" rel="noopener noreferrer">'+esc(s.name)+'</a>',pill(s.enabled?'enabled':'disabled'),esc(s.capability)+(s.terms_url?' · <a href="'+esc(s.terms_url)+'" target="_blank" rel="noopener noreferrer">Terms of use</a>':'')]))+'</div>';
   }else if(page==='jobs'){
-   const jobs=await api('jobs');if(token!==viewToken)return;html=pageHead('Indexing queue','Monitor work for active roots. Failed jobs retry up to five attempts.','<button class="secondary" id="queue-refresh">↻ Refresh queue</button>')+'<div class="stat-grid">'+[['Queued',status.queued],['Running',status.running],['Failed',status.failed],['Review items',status.conflicts]].map(([l,n])=>'<div class="stat"><small>'+l+'</small><strong>'+n+'</strong></div>').join('')+'</div><div class="panel">'+jobTable(jobs)+'</div>';
+   const jobs=await api('jobs?'+pageQuery(queueList));if(token!==viewToken)return;queueList.page=jobs.page;html=pageHead('Indexing queue','Monitor work for active roots. Failed jobs retry up to five attempts.','<button class="secondary" id="queue-refresh">↻ Refresh queue</button>')+'<div class="stat-grid">'+[['Queued',status.queued],['Running',status.running],['Failed',status.failed],['Review items',status.conflicts]].map(([l,n])=>'<div class="stat"><small>'+l+'</small><strong>'+n+'</strong></div>').join('')+'</div><div class="panel">'+jobTable(jobs.items)+pagination(jobs,'jobs')+'</div>';
   }else if(page==='review'){
    const rows=await api('conflicts');if(token!==viewToken)return;
    html=pageHead('Review conflicts','Compare the indexed value with the source report and choose which value to keep. Unverified identities and invalid pedigree links cannot be accepted automatically.')+'<div class="panel">'+(rows.length?rows.map(reviewCard).join(''):empty('No unresolved conflicts.'))+'</div>';
   }else{html=pageHead('Page not found','Choose a page from the navigation.')}
-  if(token!==viewToken)return;target.innerHTML=html;if(sourceLocations!==null)renderSourceLocations($('#source-locations'),sourceLocations);if(page==='dogs'){await loadDogs($('#dog-search').value);$('#dog-search')?.addEventListener('input',()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>loadDogs($('#dog-search')?.value||''),250)})}
+  if(token!==viewToken)return;target.innerHTML=html;if(sourceLocations!==null)renderSourceLocations($('#source-locations'),sourceLocations);
+  if(page==='dogs'){
+   $('#dog-search')?.addEventListener('input',()=>{
+    clearTimeout(searchTimer);
+    dogList.query=$('#dog-search').value;dogList.page=1;
+    // Invalidate in-flight searches immediately, not only after debounce.
+    dogRequest++;
+    $('#dog-results').innerHTML=empty('Searching…');
+    searchTimer=setTimeout(()=>{if(token===viewToken)loadDogs()},250);
+   });
+   await loadDogs();
+  }
  }catch(e){if(token===viewToken)target.innerHTML=empty(e.message)}
 }
-async function loadDogs(q){const token=viewToken;try{const rows=await api('dogs?q='+encodeURIComponent(q));if(token!==viewToken||!$('#dog-results'))return;$('#dog-results').innerHTML=rows.length?table(['Name','Date of birth','Sex','Colour','Indexing'],rows.map(d=>[dogLink(d.id,d.name),esc(d.dob||'—'),esc(d.sex||'—'),esc(d.colour||'—'),'<button class="secondary" data-edit="'+d.id+'">Configure</button>'])):empty('No dogs match this search.')}catch(e){notice(e.message,true)}}
+async function loadDogs(){
+ const token=viewToken,request=++dogRequest;
+ try{
+  const result=await api('dogs?'+pageQuery(dogList,dogList.query));
+  if(token!==viewToken||request!==dogRequest||!$('#dog-results'))return;
+  dogList.page=result.page;
+  const rows=result.items;
+  $('#dog-results').innerHTML=(rows.length?table(['Name','Date of birth','Sex','Colour','Indexing'],rows.map(d=>[dogLink(d.id,d.name),esc(d.dob||'—'),esc(d.sex||'—'),esc(d.colour||'—'),'<button class="secondary" data-edit="'+d.id+'">Configure</button>'])):empty('No dogs match this search.'))+pagination(result,'dogs');
+ }catch(e){if(token===viewToken&&request===dogRequest){notice(e.message,true);if($('#dog-results'))$('#dog-results').innerHTML=empty(e.message)}}
+}
 function rootDialog(r=defaults,d=null,dutchURL="",cdfURL="",sccURL=""){
  const form=$('#dialog-form');$('#dialog-title').textContent=d?'Configure '+d.name:'Index a Boxer';$('#dialog-error').textContent='';
  $('#dialog-body').innerHTML=(d?'':'<div class="field"><label for="seed-name">Registered name</label><input id="seed-name" required maxlength="300" placeholder="Enter registered dog name"></div>')+
@@ -114,15 +165,32 @@ document.addEventListener('click',async ev=>{
   else if(b.dataset.refresh){b.disabled=true;await api('roots/'+b.dataset.refresh+'/refresh',{});notice('Indexing run queued.');await render()}
   else if(b.dataset.review){b.disabled=true;await api('conflicts/'+b.dataset.review+'/resolve',{choice:b.dataset.choice,token:b.dataset.token});notice(b.dataset.choice==='incoming'?'Source value saved.':'Indexed value retained.');await render()}
   else if(b.dataset.ack){await api('conflicts/'+b.dataset.ack+'/ack',{});notice('Conflict acknowledged; no records were merged.');await render()}
-  else if(b.id==='search-button')await loadDogs($('#dog-search').value);
+  else if(b.dataset.list&&b.dataset.page){await setListPage(b.dataset.list,Number(b.dataset.page))}
+  else if(b.id==='search-button')await searchDogs();
   else if(b.id==='refresh-page'||b.id==='queue-refresh')await render();
   else if(b.id==='close-dialog'||b.id==='cancel-dialog')$('#dialog').close();
  }catch(e){b.disabled=false;notice(e.message,true)}
+});
+document.addEventListener('change',async ev=>{
+ const el=ev.target;
+ if(el.dataset.pageSize){await setListPage(el.dataset.pageSize,1,Number(el.value))}
+ else if(el.dataset.pageJump){
+  const page=Number(el.value);
+  if(!Number.isSafeInteger(page)||page<1||page>Number(el.max)){
+   el.reportValidity();
+   return;
+  }
+  await setListPage(el.dataset.pageJump,page);
+ }
+});
+document.addEventListener('keydown',ev=>{
+ if(ev.key==='Enter'&&ev.target.id==='dog-search'){ev.preventDefault();searchDogs()}
+ if(ev.key==='Enter'&&ev.target.dataset.pageJump){ev.preventDefault();ev.target.blur()}
 });
 document.addEventListener('submit',async ev=>{
  if(ev.target.id!=='import-form')return;ev.preventDefault();const b=ev.target.querySelector('button');b.disabled=true;
  try{const file=$('#source-file').files[0];if(!file)throw Error('Choose a file');if(file.size>15*1024*1024)throw Error('File too large; split it into smaller batches');const format=file.name.toLowerCase().endsWith('.csv')?'csv':'json';const result=await api('import',{source:$('#source-name').value.trim(),format,filename:file.name,data:await file.text()});notice(result.count+' source records imported. Refresh an indexing root to index matching records.');await render()}catch(e){notice(e.message,true)}finally{b.disabled=false}
 });
 window.addEventListener('hashchange',render);
-window.setInterval(()=>{if(!$('#dialog').open&&['overview','jobs'].includes(location.hash.slice(1)||'overview'))render()},10000);
+window.setInterval(()=>{if(!$('#dialog').open&&!document.activeElement?.closest('.pagination-controls')&&['overview','jobs'].includes(location.hash.slice(1)||'overview'))render()},10000);
 render();

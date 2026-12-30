@@ -16,3 +16,11 @@
 .review-evidence{font-size:.85rem;overflow-wrap:anywhere;margin:8px 0}
 .review-actions{margin:12px 0}
 @media(max-width:650px){.review-choices{grid-template-columns:1fr}}
+
+.pagination{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:16px}
+.pagination-count{font-size:.875rem;white-space:nowrap}
+.pagination-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pagination-controls label{display:flex;align-items:center;gap:6px;font-size:.875rem;white-space:nowrap;margin:0}
+.pagination-controls input{width:5.5rem;min-width:0}
+.pagination-controls select{width:auto;min-width:0}
+.pagination-controls button:disabled{opacity:.5;cursor:default}
