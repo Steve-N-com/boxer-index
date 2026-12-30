@@ -58,6 +58,7 @@ services:
         - "traefik.http.routers.boxer-index.rule=Host(`${BOXER_HOSTNAME:-boxer-index.example.com}`)"
         - "traefik.http.routers.boxer-index.entrypoints=websecure"
         - "traefik.http.routers.boxer-index.tls=true"
+        - "traefik.http.routers.boxer-index.service=boxer-index"
         - "traefik.http.services.boxer-index.loadbalancer.server.port=8080"
 volumes:
   boxer-db:
