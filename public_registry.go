@@ -43,6 +43,8 @@ var registryDirectory = []RegistryInfo{
 	{ID: "pedigree-database-com", Name: "Pedigree-database.com", URL: "https://pedigree-database.com/boxer", Capability: "Not implemented: permission and interface unverified"},
 	{ID: "zisonline", Name: "ZISonline", URL: "https://www.bk-muenchen.de/zucht/zisonline/", Capability: "Not public: subscription/login"},
 	{ID: "bol", Name: "Boxer Club Italia BOL", URL: "https://www.boxerclubitalia.it/?Area_Soci___BOL=", Capability: "Not public: membership/login"},
+	{ID: cdfSource, Name: "Chiens de France", URL: cdfOrigin+cdfDirectory, Capability: "Experimental name search, known profile URLs and direct parents; permission required; no verified offspring listing", TermsURL: cdfOrigin+"/legal"},
+	{ID: "centrale-canine", Name: "Centrale Canine — LOF Select", URL: "https://www.centrale-canine.fr/lofselect", Capability: "Authorised files/feed only; official search, pedigree and descendants available, automated interface unverified"},
 }
 
 type PublicRegistry struct {
@@ -77,6 +79,13 @@ func configureRegistries(db *sql.DB, pacing sourcePacing, value string) ([]*Publ
 				return nil, nil, errors.New("Pedigree Online terms restrict automated retrieval; set PEDIGREE_ONLINE_AUTHORISED=true only after obtaining written permission")
 			}
 			index, origin, gateID = 5, pedigreeOnlineOrigin, 5
+		case cdfSource:
+			if os.Getenv("CHIENS_DE_FRANCE_AUTHORISED") != "true" {
+				return nil, nil, errors.New("Chiens de France automated retrieval requires permission; set CHIENS_DE_FRANCE_AUTHORISED=true only after obtaining it")
+			}
+			index, origin, gateID = 9, cdfOrigin, 6
+		case "centrale-canine":
+			return nil, nil, errors.New("Centrale Canine live adapter is not yet verified; use an authorised LOF Select export or feed")
 		default:
 			return nil, nil, fmt.Errorf("unsupported PUBLIC_REGISTRIES entry %q", id)
 		}
@@ -405,6 +414,9 @@ func (s *PublicRegistry) lookup(ctx context.Context, d Dog, ids map[string]map[s
 	}
 	if s.Info.ID == pedigreeOnlineSource {
 		return s.poLookup(ctx, d, ids, children)
+	}
+	if s.Info.ID == cdfSource {
+		return s.cdfLookup(ctx, d, ids, children)
 	}
 	var candidates []string
 	for id := range ids[s.Info.ID] {

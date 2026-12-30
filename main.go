@@ -246,7 +246,16 @@ func (a App) detail(w http.ResponseWriter, r *http.Request) {
 	if seedID != "" {
 		seedURL = dutchOrigin + dutchDetails + seedID
 	}
-	writeJSON(w, 200, map[string]any{"dutch_dog_data_url": seedURL, "dog": d, "parents": parents, "children": children, "observations": observations, "source_locations": locations, "root": root})
+	cdfID, e := cdfSeed(ctx, a.DB, id)
+	if e != nil {
+		a.fail(w, e)
+		return
+	}
+	cdfURL := ""
+	if cdfID != "" {
+		cdfURL = cdfOrigin + cdfDetails + cdfID
+	}
+	writeJSON(w, 200, map[string]any{"chiens_de_france_url": cdfURL, "dutch_dog_data_url": seedURL, "dog": d, "parents": parents, "children": children, "observations": observations, "source_locations": locations, "root": root})
 }
 func (a App) roots(w http.ResponseWriter, r *http.Request) {
 	rows, e := a.DB.QueryContext(r.Context(), "SELECT "+rootCols+" FROM roots r JOIN dogs d ON d.id=r.dog_id ORDER BY d.name")
@@ -275,6 +284,7 @@ func (a App) saveRoot(w http.ResponseWriter, r *http.Request) {
 		Root     Root    `json:"root"`
 		Ref      Ref     `json:"dog"`
 		DutchURL *string `json:"dutch_dog_data_url"`
+		CDFURL *string `json:"chiens_de_france_url"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -284,6 +294,14 @@ func (a App) saveRoot(w http.ResponseWriter, r *http.Request) {
 		seedID = dutchProfileID(*in.DutchURL, false)
 		if seedID == "" {
 			problem(w, 400, "Enter a Dutch Dog Data profile URL: https://www.dutchdogdata.nl/Home/Details/<id>")
+			return
+		}
+	}
+	cdfID := ""
+	if in.CDFURL != nil && strings.TrimSpace(*in.CDFURL) != "" {
+		cdfID = cdfProfileID(*in.CDFURL, false)
+		if cdfID == "" {
+			problem(w, 400, "Enter a Chiens de France Boxer profile URL: https://www.chiens-de-france.com/chien/<id>")
 			return
 		}
 	}
@@ -322,6 +340,17 @@ func (a App) saveRoot(w http.ResponseWriter, r *http.Request) {
 			_, e = tx.ExecContext(ctx, "DELETE FROM registry_seeds WHERE dog_id=$1 AND source=$2", in.Root.DogID, dutchSource)
 		} else {
 			_, e = tx.ExecContext(ctx, "INSERT INTO registry_seeds(dog_id,source,source_id) VALUES($1,$2,$3) ON CONFLICT(dog_id,source) DO UPDATE SET source_id=EXCLUDED.source_id", in.Root.DogID, dutchSource, seedID)
+		}
+		if e != nil {
+			a.fail(w, e)
+			return
+		}
+	}
+	if in.CDFURL != nil {
+		if cdfID == "" {
+			_, e = tx.ExecContext(ctx, "DELETE FROM registry_seeds WHERE dog_id=$1 AND source=$2", in.Root.DogID, cdfSource)
+		} else {
+			_, e = tx.ExecContext(ctx, "INSERT INTO registry_seeds(dog_id,source,source_id) VALUES($1,$2,$3) ON CONFLICT(dog_id,source) DO UPDATE SET source_id=EXCLUDED.source_id", in.Root.DogID, cdfSource, cdfID)
 		}
 		if e != nil {
 			a.fail(w, e)
