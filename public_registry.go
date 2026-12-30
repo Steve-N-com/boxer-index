@@ -45,6 +45,7 @@ var registryDirectory = []RegistryInfo{
 	{ID: "bol", Name: "Boxer Club Italia BOL", URL: "https://www.boxerclubitalia.it/?Area_Soci___BOL=", Capability: "Not public: membership/login"},
 	{ID: cdfSource, Name: "Chiens de France", URL: cdfOrigin+cdfDirectory, Capability: "Experimental name search, known profile URLs and direct parents; permission required; no verified offspring listing", TermsURL: cdfOrigin+"/legal"},
 	{ID: sccSource, Name: "Centrale Canine — LOF Select", URL: sccOrigin+sccSearchPath, Capability: "Experimental Chromium name/LOF search, direct parents and descendants; permission required; live interface unverified"},
+	{ID: afSource, Name: "Association Française du Boxer (AFBoxer)", URL: afOrigin, Capability: "Experimental public stud and litter name/LOF matching, direct parents and identifiable offspring; permission required"},
 }
 
 type PublicRegistry struct {
@@ -56,6 +57,7 @@ type PublicRegistry struct {
 	robotsUntil     time.Time
 	crawlDelay      time.Duration
 	dutchSearchPage func(context.Context, string) (*html.Node, error)
+	afCache map[string]afPage
 }
 
 func configureRegistries(db *sql.DB, pacing sourcePacing, value string) ([]*PublicRegistry, []RegistryInfo, error) {
@@ -89,6 +91,11 @@ func configureRegistries(db *sql.DB, pacing sourcePacing, value string) ([]*Publ
 				return nil, nil, errors.New("Centrale Canine automated retrieval requires permission; set CENTRALE_CANINE_AUTHORISED=true only after obtaining it")
 			}
 			index, origin, gateID = 10, sccOrigin, 7
+		case afSource:
+			if os.Getenv("AFBOXER_AUTHORISED") != "true" {
+				return nil, nil, errors.New("AFBoxer automated retrieval requires permission; set AFBOXER_AUTHORISED=true only after obtaining it")
+			}
+			index, origin, gateID = 11, afOrigin, 8
 		default:
 			return nil, nil, fmt.Errorf("unsupported PUBLIC_REGISTRIES entry %q", id)
 		}
@@ -423,6 +430,9 @@ func (s *PublicRegistry) lookup(ctx context.Context, d Dog, ids map[string]map[s
 	}
 	if s.Info.ID == sccSource {
 		return s.sccLookup(ctx, d, ids, children)
+	}
+	if s.Info.ID == afSource {
+		return s.afLookup(ctx, d, ids, children)
 	}
 	var candidates []string
 	for id := range ids[s.Info.ID] {

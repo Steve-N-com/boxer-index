@@ -47,7 +47,7 @@ func (w Worker) claim(ctx context.Context) (Job, error) {
 	if e != nil {
 		return j, e
 	}
-	e = w.DB.QueryRowContext(ctx, `WITH next AS (SELECT j.id FROM jobs j JOIN roots r ON r.dog_id=j.root_id AND r.run=j.run WHERE r.enabled AND j.state='queued' AND j.available_at<=now() AND (NOT $1 OR EXISTS(SELECT 1 FROM source_request_gate WHERE id=1 AND next_request_at<=clock_timestamp())) ORDER BY j.depth,j.id FOR UPDATE OF j SKIP LOCKED LIMIT 1) UPDATE jobs j SET state='running',attempts=attempts+1,lease_until=now()+interval '13 minutes',updated_at=now() FROM next WHERE j.id=next.id RETURNING j.id,j.root_id,j.run,j.dog_id,j.direction,j.depth,j.attempts`, w.Connector.Base != "").Scan(&j.ID, &j.RootID, &j.Run, &j.DogID, &j.Direction, &j.Depth, &j.Attempts)
+	e = w.DB.QueryRowContext(ctx, `WITH next AS (SELECT j.id FROM jobs j JOIN roots r ON r.dog_id=j.root_id AND r.run=j.run WHERE r.enabled AND j.state='queued' AND j.available_at<=now() AND (NOT $1 OR EXISTS(SELECT 1 FROM source_request_gate WHERE id=1 AND next_request_at<=clock_timestamp())) ORDER BY j.depth,j.id FOR UPDATE OF j SKIP LOCKED LIMIT 1) UPDATE jobs j SET state='running',attempts=attempts+1,lease_until=now()+interval '16 minutes',updated_at=now() FROM next WHERE j.id=next.id RETURNING j.id,j.root_id,j.run,j.dog_id,j.direction,j.depth,j.attempts`, w.Connector.Base != "").Scan(&j.ID, &j.RootID, &j.Run, &j.DogID, &j.Direction, &j.Depth, &j.Attempts)
 	return j, e
 }
 func (w Worker) fail(ctx context.Context, j Job, e error) {
@@ -107,7 +107,7 @@ func (w Worker) process(ctx context.Context, j Job) error {
 			budget = 100 * time.Second
 		}
 		// LOF Select opens a search mode and optionally a separate descendants panel.
-		if registry.Info.ID == sccSource {
+		if registry.Info.ID == sccSource || registry.Info.ID == afSource {
 			budget = 180 * time.Second
 		}
 		sourceCtx, cancel := context.WithTimeout(ctx, budget)
@@ -355,7 +355,7 @@ func (w Worker) Run(ctx context.Context) {
 			}
 			continue
 		}
-		c, cancel := context.WithTimeout(ctx, 12*time.Minute+30*time.Second)
+		c, cancel := context.WithTimeout(ctx, 15*time.Minute+30*time.Second)
 		e = w.process(c, j)
 		cancel()
 		if e != nil {
