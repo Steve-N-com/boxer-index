@@ -167,9 +167,11 @@ No automatic bulk scraping of publicly searchable websites is included. Obtain a
 | SOURCE_API_URL | Optional authorised adapter URL |
 | SOURCE_API_TOKEN / SOURCE_API_TOKEN_FILE | Optional bearer token |
 
-The _FILE form takes precedence where supported. Schema creation is automatic at startup; future schema migrations will need an explicit versioning mechanism. No public sign-up, remote administration or unauthenticated API beyond a minimal health endpoint.
+The _FILE form takes precedence where supported. Schema creation is automatic at startup; future schema migrations will need an explicit versioning mechanism. No public sign-up, remote administration or unauthenticated API beyond a minimal health endpoint. The configured admin password is converted at startup into a randomly salted PBKDF2-HMAC-SHA256 verifier (600,000 iterations); the application retains only the verifier for authentication. Password checks are constant-time after derivation, with at most four concurrent derivations per process. Keep the existing password secret and use HTTPS at the reverse proxy; rate-limit exposed login requests there.
 
 ## Development and verification
+
+Use Go 1.27.5 or later. CI and the container build use the latest Go 1.27 patch release. The runtime image reapplies available Alpine package updates when it is built and published.
 
 ```sh
 go mod download
@@ -181,6 +183,21 @@ TEST_DATABASE_URL='postgres://user:password@localhost:5432/boxer_test?sslmode=di
 ```
 
 Integration tests create/drop an isolated temporary schema. The test verifies two overlapping sources, generation boundaries, offspring indexing, excluding unrelated dogs, repeat runs, conflict detection and preventing invalid parent links. Unit tests cover identity selection, CSV parsing, the API adapter and HTTP auth/CSRF. CI runs the tests with PostgreSQL 17 and checks that the Docker image builds. A Docker Swarm deployment has not been exercised on an actual cluster in this workspace.
+
+## Automated vulnerability scanning
+
+The **Vulnerability scans** workflow runs for every pull request (including its updates), on pushes to `main` and `security/**`, and each Monday at 03:17 UTC. It can also be started manually in GitHub Actions once the workflow is on the default branch.
+
+| Scan | Scope and failure policy |
+|---|---|
+| govulncheck | Go standard library and dependencies; fails on reachable known vulnerabilities or scan errors. |
+| Trivy filesystem | Source dependencies and supported configuration files; fails for HIGH or CRITICAL findings. |
+| Trivy images | Freshly built `linux/amd64` and `linux/arm64` application images, including OS and application dependencies; fails for HIGH or CRITICAL findings, including unfixed findings. |
+| CodeQL | Static security analysis of Go and browser JavaScript; fails on reported results or scan errors and uploads findings to GitHub code scanning. |
+
+Check the workflow run's job summaries, logs and downloadable reports (retained for 30 days). CodeQL findings are also available in the repository's **Security → Code scanning** tab. Advanced CodeQL setup must not conflict with an enabled default CodeQL setup. Fork PR workflows use restricted tokens, and GitHub may require approval before running them. No registry credentials or other custom secrets are required; the security workflow never publishes images.
+
+A scheduled run (or a manual run on the default branch) creates or updates one GitHub issue if any scan finds issues or fails to complete successfully. The issue links to the run and its reports; it is closed automatically after all checks pass. Pull request results are reported as checks, not as public issue spam. Scheduled execution and manual dispatch become available after the workflow is merged into `main`. Add these checks to your branch protection rules if you want failing scans to block merges.
 
 ## Scope of this initial release
 

@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
 	"database/sql"
 	"embed"
 	"encoding/json"
@@ -43,15 +41,12 @@ func secret(k string) string {
 	}
 	return os.Getenv(k)
 }
-func sameSecret(a, b string) bool {
-	aa, bb := sha256.Sum256([]byte(a)), sha256.Sum256([]byte(b))
-	return subtle.ConstantTimeCompare(aa[:], bb[:]) == 1
-}
 
 type App struct {
-	DB             *sql.DB
-	User, Password string
-	APIEnabled     bool
+	DB         *sql.DB
+	User       string
+	Auth       *passwordVerifier
+	APIEnabled bool
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -112,7 +107,7 @@ func (a App) middleware(next http.Handler) http.Handler {
 			return
 		}
 		u, p, ok := r.BasicAuth()
-		if !ok || !sameSecret(u, a.User) || !sameSecret(p, a.Password) {
+		if !ok || u != a.User || !a.Auth.matches(r.Context(), p) {
 			w.Header().Set("WWW-Authenticate", `Basic realm="Boxer Index", charset="UTF-8"`)
 			http.Error(w, "Authentication required", 401)
 			return
@@ -492,6 +487,11 @@ func main() {
 	if dsn == "" || len(pass) < 12 {
 		log.Fatal("DATABASE_URL and APP_PASSWORD (at least 12 characters) or corresponding _FILE secrets are required")
 	}
+	auth, e := newPasswordVerifier(pass)
+	if e != nil {
+		log.Fatalf("initialize password verifier: %v", e)
+	}
+	pass = "" // The application retains the derived verifier, not the configured password.
 	db, e := sql.Open("postgres", dsn)
 	if e != nil {
 		log.Fatal(e)
@@ -529,7 +529,7 @@ func main() {
 		log.Fatal(e)
 	}
 	connector := newConnector(os.Getenv("SOURCE_API_URL"), secret("SOURCE_API_TOKEN"))
-	a := App{db, env("APP_USER", "admin"), pass, connector.Base != ""}
+	a := App{DB: db, User: env("APP_USER", "admin"), Auth: auth, APIEnabled: connector.Base != ""}
 	workerDone := make(chan struct{})
 	go func() { defer close(workerDone); Worker{db, connector}.Run(ctx) }()
 	server := &http.Server{Addr: env("LISTEN_ADDR", ":8080"), Handler: a.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 60 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 60 * time.Second}
