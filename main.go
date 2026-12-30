@@ -223,6 +223,11 @@ func (a App) detail(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, e)
 		return
 	}
+	locations, e := dogSourceLocations(ctx, a.DB, id)
+	if e != nil {
+		a.fail(w, e)
+		return
+	}
 	var root *Root
 	rr, e := getRoot(ctx, a.DB, id)
 	if e == nil {
@@ -231,7 +236,7 @@ func (a App) detail(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, e)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"dog": d, "parents": parents, "children": children, "observations": observations, "root": root})
+	writeJSON(w, 200, map[string]any{"dog": d, "parents": parents, "children": children, "observations": observations, "source_locations": locations, "root": root})
 }
 func (a App) roots(w http.ResponseWriter, r *http.Request) {
 	rows, e := a.DB.QueryContext(r.Context(), "SELECT "+rootCols+" FROM roots r JOIN dogs d ON d.id=r.dog_id ORDER BY d.name")
@@ -427,9 +432,10 @@ func (a App) sources(w http.ResponseWriter, r *http.Request) {
 }
 func (a App) importFile(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Source string `json:"source"`
-		Format string `json:"format"`
-		Data   string `json:"data"`
+		Source   string `json:"source"`
+		Filename string `json:"filename"`
+		Format   string `json:"format"`
+		Data     string `json:"data"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -462,6 +468,11 @@ func (a App) importFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	filename, e := sourceFilename(in.Filename)
+	if e != nil {
+		problem(w, 400, e.Error())
+		return
+	}
 	ctx := r.Context()
 	tx, e := a.DB.BeginTx(ctx, nil)
 	if e != nil {
@@ -469,7 +480,7 @@ func (a App) importFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	if e = catalogueImport(ctx, tx, in.Source, records); e != nil {
+	if e = catalogueImport(ctx, tx, in.Source, filename, records); e != nil {
 		a.fail(w, e)
 		return
 	}

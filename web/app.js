@@ -14,6 +14,28 @@ let viewToken=0,searchTimer,noticeTimer;
 function notice(message,error=false){const n=$('#notice');n.textContent=message;n.className='notice'+(error?' error':'');n.hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>n.hidden=true,7000)}
 function jobTable(jobs){return jobs.length?table(['Dog','Direction','Depth','Status','Attempts','Result'],jobs.map(j=>[dogLink(j.dog_id,j.name),esc(({up:'Ancestors',down:'Offspring',self:'Dog only','up-offspring':'Offspring ancestors'})[j.direction]),j.depth,pill(j.state),j.attempts,'<span class="help">'+esc(j.error||'—')+'</span>'])):empty('No indexing jobs yet. Add an indexing root to begin.')}
 function rootCards(roots){return roots.length?'<div class="root-list">'+roots.map(r=>'<article class="root-card"><div class="root-top"><div><h2>'+dogLink(r.dog_id,r.name)+'</h2><p class="help">Next refresh: '+esc(r.enabled?date(r.next_run):'Paused')+'</p></div><div class="actions">'+pill(r.enabled?'enabled':'paused')+'<button class="secondary" data-edit="'+r.dog_id+'">Configure</button><button class="secondary" data-refresh="'+r.dog_id+'" '+(r.enabled?'':'disabled')+'>↻ Index now</button></div></div><div class="root-specs"><div><small>Ancestors</small><strong>'+esc(r.ancestors?gen(r.ancestor_limit):'Off')+'</strong></div><div><small>Offspring</small><strong>'+esc(r.offspring?gen(r.offspring_limit):'Off')+'</strong></div><div><small>Refresh interval</small><strong>'+r.refresh_hours+' hours</strong></div></div></article>').join('')+'</div>':empty('No indexing roots yet. Add a Boxer to start building your pedigree database.')}
+function renderSourceLocations(container,locations){
+ if(!locations.length){container.textContent='No source links or filenames recorded yet. Older file imports can be reimported to capture their filenames.';container.className='empty';return}
+ const wrap=document.createElement('div');wrap.className='tablewrap';
+ const tableEl=document.createElement('table'),head=tableEl.createTHead().insertRow();
+ for(const label of ['Source','Evidence','Location']){const th=document.createElement('th');th.textContent=label;head.append(th)}
+ const body=tableEl.createTBody();
+ for(const item of locations){
+  const row=body.insertRow(),source=row.insertCell(),evidence=row.insertCell(),location=row.insertCell();
+  source.textContent=item.source+' / '+item.source_id;
+  const relation=item.relation==='record'?'Direct record':item.relation==='sire'?'Referenced as sire':'Referenced as dam';
+  evidence.textContent=relation+(item.kind==='lookup'?' · API lookup':item.kind==='file'?' · File':' · Online record');
+  location.className='source-location';
+  if(item.kind==='file'){location.textContent=item.location;continue}
+  // Recheck supplied URLs in the browser. Never interpret filenames or source data as HTML.
+  try{
+   const url=new URL(item.location);
+   if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw Error('Invalid link');
+   const link=document.createElement('a');link.className='link';link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';link.textContent=item.location;location.append(link);
+  }catch{location.textContent='Unavailable link'}
+ }
+ wrap.append(tableEl);container.append(wrap);
+}
 async function render(){
  const token=++viewToken,hash=location.hash.slice(1)||'overview',page=hash.split('/')[0],target=$('#view');
  const section=page==='dog'?'dogs':page;
@@ -22,7 +44,7 @@ async function render(){
  $('#breadcrumb').textContent='Workspace / '+(titles[section]||'Overview');
  try{
   const status=await api('status');if(token!==viewToken)return;$('#review-count').textContent=status.conflicts||'';
-  let html='';
+  let html='',sourceLocations=null;
   if(page==='overview'){
    const [roots,jobs]=await Promise.all([api('roots'),api('jobs')]);if(token!==viewToken)return;
    html=pageHead('Pedigree overview','Build a connected pedigree database around the Boxers you choose.','<button class="primary" data-add>＋ Index a dog</button>')+
@@ -33,12 +55,13 @@ async function render(){
    const q=new URLSearchParams(location.search).get('q')||'';
    html=pageHead('Dogs','Search the canonical database and explore pedigrees.','<button class="primary" data-add>＋ Index a dog</button>')+'<div class="panel"><div class="toolbar"><input id="dog-search" type="search" placeholder="Search name or registration number" value="'+esc(q)+'"><button class="secondary" id="search-button">Search</button></div><div id="dog-results"></div></div>';
   }else if(page==='dog'){
-   const id=Number(hash.split('/')[1]);const data=await api('dogs/'+id);if(token!==viewToken)return;const d=data.dog;
+   const id=Number(hash.split('/')[1]);const data=await api('dogs/'+id);if(token!==viewToken)return;const d=data.dog;sourceLocations=data.source_locations||[];
    const node=(p,role)=>p?'<a class="tree-node" href="#dog/'+p.id+'"><small>'+role+'</small><strong>'+esc(p.name)+'</strong><small>'+esc(p.dob||'Unknown birth date')+'</small></a>':'<div class="tree-node"><small>'+role+'</small><strong>Unknown</strong></div>';
    html=pageHead(d.name,'Dog #'+d.id+' · '+(d.sex==='M'?'Male':d.sex==='F'?'Female':'Unknown sex'),'<button class="primary" data-edit="'+d.id+'">'+(data.root?'Configure indexing':'Index this dog')+'</button>')+
    '<div class="grid2"><div class="panel"><h2>Dog details</h2><div class="detail-grid"><div><small>Date of birth</small>'+esc(d.dob||'Unknown')+'</div><div><small>Colour</small>'+esc(d.colour||'Unknown')+'</div></div><h2>Registrations</h2>'+ (d.registrations.length?table(['Registry','Number'],d.registrations.map(r=>[esc(r.registry.toUpperCase()),esc(r.registration.toUpperCase())])):empty('No verified registration'))+'</div>'+
    '<div class="panel"><h2>Parentage</h2><p class="sub">Select a parent to continue through the pedigree.</p><div class="parent-tree"><div class="tree-node current"><small>Selected dog</small><strong>'+esc(d.name)+'</strong></div><div class="connector"></div><div class="tree-parents">'+node(data.parents.sire,'Sire')+node(data.parents.dam,'Dam')+'</div></div></div></div>'+
    '<div class="panel"><h2>Indexed offspring ('+data.children.length+')</h2>'+(data.children.length?table(['Name','Birth date','Sex'],data.children.map(x=>[dogLink(x.id,x.name),esc(x.dob||'—'),esc(x.sex||'—')])):empty('No indexed offspring. Enable offspring indexing to look for descendants.'))+'</div>'+
+   '<div class="panel"><h2>Source links and files ('+sourceLocations.length+')</h2><div id="source-locations"></div></div>'+
    '<div class="panel"><h2>Source evidence ('+data.observations.length+')</h2>'+ (data.observations.length?data.observations.map(o=>'<div class="conflict"><details><summary><strong>'+esc(o.source)+'</strong> · '+esc(o.source_id)+' <span class="source-tag">'+esc(date(o.observed_at))+'</span></summary><pre>'+esc(JSON.stringify(o.payload,null,2))+'</pre></details></div>').join(''):empty('No verified source observations yet.'))+'</div>';
   }else if(page==='roots'){
    const roots=await api('roots');if(token!==viewToken)return;html=pageHead('Indexing roots','Choose exactly which dogs and family branches to follow.','<button class="primary" data-add>＋ Index a dog</button>')+rootCards(roots);
@@ -53,7 +76,7 @@ async function render(){
    const rows=await api('conflicts');if(token!==viewToken)return;
    html=pageHead('Review conflicts','Uncertain identities and conflicting parentage are kept separate for review.')+'<div class="panel">'+(rows.length?rows.map(c=>'<div class="conflict"><h3>'+esc(c.reason)+'</h3><div class="actions">'+pill('review')+'<span class="source-tag">'+esc(c.source)+' / '+esc(c.source_id)+'</span>'+(c.dog_id?dogLink(c.dog_id,'Dog #'+c.dog_id):'')+'</div><details><summary>Inspect source evidence</summary><pre>'+esc(JSON.stringify(c.payload,null,2))+'</pre></details><button class="secondary" data-ack="'+c.id+'">Acknowledge</button></div>').join(''):empty('No unresolved conflicts.'))+'</div>';
   }else{html=pageHead('Page not found','Choose a page from the navigation.')}
-  if(token!==viewToken)return;target.innerHTML=html;if(page==='dogs'){await loadDogs($('#dog-search').value);$('#dog-search')?.addEventListener('input',()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>loadDogs($('#dog-search')?.value||''),250)})}
+  if(token!==viewToken)return;target.innerHTML=html;if(sourceLocations!==null)renderSourceLocations($('#source-locations'),sourceLocations);if(page==='dogs'){await loadDogs($('#dog-search').value);$('#dog-search')?.addEventListener('input',()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>loadDogs($('#dog-search')?.value||''),250)})}
  }catch(e){if(token===viewToken)target.innerHTML=empty(e.message)}
 }
 async function loadDogs(q){const token=viewToken;try{const rows=await api('dogs?q='+encodeURIComponent(q));if(token!==viewToken||!$('#dog-results'))return;$('#dog-results').innerHTML=rows.length?table(['Name','Date of birth','Sex','Colour','Indexing'],rows.map(d=>[dogLink(d.id,d.name),esc(d.dob||'—'),esc(d.sex||'—'),esc(d.colour||'—'),'<button class="secondary" data-edit="'+d.id+'">Configure</button>'])):empty('No dogs match this search.')}catch(e){notice(e.message,true)}}
@@ -82,7 +105,7 @@ document.addEventListener('click',async ev=>{
 });
 document.addEventListener('submit',async ev=>{
  if(ev.target.id!=='import-form')return;ev.preventDefault();const b=ev.target.querySelector('button');b.disabled=true;
- try{const file=$('#source-file').files[0];if(!file)throw Error('Choose a file');if(file.size>15*1024*1024)throw Error('File too large; split it into smaller batches');const format=file.name.toLowerCase().endsWith('.csv')?'csv':'json';const result=await api('import',{source:$('#source-name').value.trim(),format,data:await file.text()});notice(result.count+' source records imported. Refresh an indexing root to index matching records.');await render()}catch(e){notice(e.message,true)}finally{b.disabled=false}
+ try{const file=$('#source-file').files[0];if(!file)throw Error('Choose a file');if(file.size>15*1024*1024)throw Error('File too large; split it into smaller batches');const format=file.name.toLowerCase().endsWith('.csv')?'csv':'json';const result=await api('import',{source:$('#source-name').value.trim(),format,filename:file.name,data:await file.text()});notice(result.count+' source records imported. Refresh an indexing root to index matching records.');await render()}catch(e){notice(e.message,true)}finally{b.disabled=false}
 });
 window.addEventListener('hashchange',render);
 window.setInterval(()=>{if(!$('#dialog').open&&['overview','jobs'].includes(location.hash.slice(1)||'overview'))render()},10000);
