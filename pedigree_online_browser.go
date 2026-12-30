@@ -19,12 +19,11 @@ func (b *dutchBrowser) poNavigate(ctx context.Context, path string) error {
 	if e:=b.call(ctx,b.session,"Page.navigate",map[string]string{"url":b.registry.Origin+path},&nav);e!=nil{return e}
 	if nav.ErrorText!="" {return errors.New("Pedigree Online page navigation failed")}
 	return b.wait(ctx,func()(bool,error){
-		if b.navigation<=before{return false,nil}
 		var loc struct { Path string `json:"path"`; Ready bool `json:"ready"` }
 		e:=b.evaluate(ctx,`({path:location.pathname,ready:document.readyState==="complete"})`,&loc)
 		if transientCDPContext(e){return false,nil}
 		if e!=nil{return false,e}
-		if !loc.Ready{return false,nil}
+		if !loc.Ready || b.navigation<=before{return false,nil}
 		if loc.Path!=path{return false,errors.New("Pedigree Online unexpected navigation destination")}
 		return true,nil
 	})
@@ -68,11 +67,10 @@ func (b *dutchBrowser) poSearch(ctx context.Context,q dutchQuery)(*html.Node,err
 	// Only a new document is accepted. An unknown AJAX redraw must not be
 	// mistaken for stale results from the previous search.
 	e:=b.wait(ctx,func()(bool,error){
-		if b.navigation<=before{return false,nil}
 		var ready bool
 		e:=b.evaluate(ctx,`document.readyState==="complete" && (location.pathname==="/directory" || location.pathname==="/search")`,&ready)
 		if transientCDPContext(e){return false,nil}
-		return ready,e
+		return ready && b.navigation>before,e
 	})
 	if e!=nil{return nil,e}
 	return b.poMarkup(ctx)

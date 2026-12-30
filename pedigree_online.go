@@ -120,6 +120,7 @@ func poProfile(doc *html.Node, id string) (Record, error) {
 		p.Sex = role.sex
 		*role.dst = p
 	}
+	if r.Sire!=nil && r.Dam!=nil && r.Sire.ID==r.Dam.ID { return r, errors.New("Pedigree Online identical sire and dam") }
 	return r, validateRecord(r)
 }
 
@@ -146,7 +147,11 @@ func poResultRows(doc *html.Node) ([]Ref, error) {
 	for _, table := range nodes(doc, func(n *html.Node) bool { return n.Data == "table" }) {
 		headers := nodes(table, func(n *html.Node) bool { return n.Data == "th" })
 		cols := map[string]int{}
-		for i,h := range headers { cols[poLabel(h)] = i }
+		for i,h := range headers {
+			label:=poLabel(h)
+			if _,exists:=cols[label];exists { return nil,errors.New("Pedigree Online duplicate result columns") }
+			cols[label]=i
+		}
 		name, ok := cols["name"]
 		if !ok { name,ok = cols["registered name"] }
 		breed, boxer := cols["breed"]
@@ -201,7 +206,7 @@ func poCandidates(rows []Ref,d Dog,registrationOnly bool) (map[string]Ref,error)
 		if len(strong)>2 { return nil, errors.New("Pedigree Online ambiguous registration") }
 		return strong,nil
 	}
-	if len(weak)>2 { return nil, errors.New("Pedigree Online ambiguous name") }
+	if len(weak)>2 || len(weak)>1 && len(d.Registrations)==0 && d.DOB=="" { return nil, errors.New("Pedigree Online ambiguous name") }
 	return weak,nil
 }
 
@@ -210,7 +215,7 @@ func poOffspring(doc *html.Node, parent Record) ([]Sourced,error) {
 	if e!=nil { return nil,e }
 	var out []Sourced
 	for _,ref := range rows {
-		if ref.ID==parent.ID { return nil,errors.New("Pedigree Online self-referential offspring") }
+		if ref.ID==parent.ID || registrationKey(ref)!="" && registrationKey(ref)==registrationKey(parent.Ref) { return nil,errors.New("Pedigree Online self-referential offspring") }
 		r := Record{Ref:ref,URL:pedigreeOnlineOrigin+"/"+ref.ID+"/pedigree"}
 		p:=parent.Ref
 		switch parent.Sex { case "M":r.Sire=&p;case "F":r.Dam=&p;default:return nil,errors.New("Pedigree Online unknown parent sex") }
@@ -274,7 +279,10 @@ func (s *PublicRegistry) poLookup(ctx context.Context,d Dog,ids map[string]map[s
 		if e!=nil{return nil,e}
 		r,e:=poProfile(doc,id)
 		if e!=nil{return nil,e}
-		if !poCompatible(d,r.Ref){continue}
+		if !poCompatible(d,r.Ref){
+			if ids[pedigreeOnlineSource][id] { return nil, errors.New("Pedigree Online known profile conflicts with indexed identity") }
+			continue
+		}
 		expected:=candidates[id]
 		if expected.Name!="" && (normalize(expected.Name)!=normalize(r.Name) || registrationKey(expected)!="" && registrationKey(expected)!=registrationKey(r.Ref) || expected.DOB!="" && expected.DOB!=r.DOB || expected.Sex!="" && expected.Sex!=r.Sex) {return nil,errors.New("Pedigree Online search result disagrees with profile")}
 		if !ids[pedigreeOnlineSource][id] && !identityMatch(d,r.Ref) && !(len(d.Registrations)==0 && d.DOB=="" && sameName(d,r.Ref)){continue}
