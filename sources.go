@@ -168,7 +168,8 @@ func catalogueImport(ctx context.Context, tx *sql.Tx, source, filename string, r
 			return e
 		}
 	}
-	return nil
+	_, e = tx.ExecContext(ctx, "UPDATE ancestor_cache_revision SET revision=revision+1 WHERE id=1")
+	return e
 }
 func parseCSV(r io.Reader) ([]Record, error) {
 	c := csv.NewReader(r)

@@ -361,35 +361,18 @@ func (a App) saveRoot(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, e)
 		return
 	}
-	if in.DutchURL != nil {
-		if seedID == "" {
-			_, e = tx.ExecContext(ctx, "DELETE FROM registry_seeds WHERE dog_id=$1 AND source=$2", in.Root.DogID, dutchSource)
-		} else {
-			_, e = tx.ExecContext(ctx, "INSERT INTO registry_seeds(dog_id,source,source_id) VALUES($1,$2,$3) ON CONFLICT(dog_id,source) DO UPDATE SET source_id=EXCLUDED.source_id", in.Root.DogID, dutchSource, seedID)
+	for _, seed := range []struct {
+		provided *string
+		source, id string
+	}{
+		{in.DutchURL, dutchSource, seedID},
+		{in.CDFURL, cdfSource, cdfID},
+		{in.SCCURL, sccSource, sccID},
+	} {
+		if seed.provided == nil {
+			continue
 		}
-		if e != nil {
-			a.fail(w, e)
-			return
-		}
-	}
-	if in.CDFURL != nil {
-		if cdfID == "" {
-			_, e = tx.ExecContext(ctx, "DELETE FROM registry_seeds WHERE dog_id=$1 AND source=$2", in.Root.DogID, cdfSource)
-		} else {
-			_, e = tx.ExecContext(ctx, "INSERT INTO registry_seeds(dog_id,source,source_id) VALUES($1,$2,$3) ON CONFLICT(dog_id,source) DO UPDATE SET source_id=EXCLUDED.source_id", in.Root.DogID, cdfSource, cdfID)
-		}
-		if e != nil {
-			a.fail(w, e)
-			return
-		}
-	}
-	if in.SCCURL != nil {
-		if sccID == "" {
-			_, e = tx.ExecContext(ctx, "DELETE FROM registry_seeds WHERE dog_id=$1 AND source=$2", in.Root.DogID, sccSource)
-		} else {
-			_, e = tx.ExecContext(ctx, "INSERT INTO registry_seeds(dog_id,source,source_id) VALUES($1,$2,$3) ON CONFLICT(dog_id,source) DO UPDATE SET source_id=EXCLUDED.source_id", in.Root.DogID, sccSource, sccID)
-		}
-		if e != nil {
+		if e = setRegistrySeed(ctx, tx, in.Root.DogID, seed.source, seed.id); e != nil {
 			a.fail(w, e)
 			return
 		}

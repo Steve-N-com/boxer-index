@@ -106,3 +106,19 @@ CREATE TABLE IF NOT EXISTS conflict_value_decisions (
 
 -- Stable ordering for paginated dog listings.
 CREATE INDEX IF NOT EXISTS dogs_name_id ON dogs(name,id);
+
+-- A successful ancestor lookup is distinct from an observation: discovery
+-- of a dog as somebody else's parent does not establish its own pedigree.
+CREATE TABLE IF NOT EXISTS ancestor_index_cache (
+ dog_id bigint PRIMARY KEY REFERENCES dogs ON DELETE CASCADE,
+ source_scope text NOT NULL,
+ indexed_at timestamptz NOT NULL,
+ parents_indexed_at timestamptz
+);
+-- A new local catalogue import may provide evidence for any existing dog.
+-- Include the revision in the cache scope rather than guessing which dogs
+-- an upload affects, and preserve the revision observed before each lookup.
+CREATE TABLE IF NOT EXISTS ancestor_cache_revision (
+ id int PRIMARY KEY CHECK(id=1), revision bigint NOT NULL DEFAULT 0
+);
+INSERT INTO ancestor_cache_revision(id) VALUES(1) ON CONFLICT DO NOTHING;
