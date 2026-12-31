@@ -30,10 +30,18 @@ test('shared dogs appear exactly once and every connection points down',()=>{
   assert.equal(graph.root.rank,0);
   assert.equal(graph.nodes.get(2).rank,-2);
   assert.equal(graph.nodes.get(4).rank,-3);
-  assert.ok(graph.paths.some(e=>e.turns));
+  assert.ok(graph.paths.some(e=>graph.nodes.get(e.child_id).rank-graph.nodes.get(e.parent_id).rank>1));
+  assert.ok(graph.paths.some(e=>graph.nodes.get(e.child_id).rank-graph.nodes.get(e.parent_id).rank===1));
   for(const e of graph.paths){
     assert.ok(graph.nodes.get(e.parent_id).rank<graph.nodes.get(e.child_id).rank);
     assert.ok(e.from.y<e.to.y);
+    // Both adjacent and multi-generation links share the same Bézier
+    // geometry, with vertical tangents and no orthogonal detours.
+    assert.equal(e.control1.x,e.from.x);
+    assert.equal(e.control2.x,e.to.x);
+    assert.equal(e.control1.y,(e.from.y+e.to.y)/2);
+    assert.equal(e.control2.y,e.control1.y);
+    assert.equal(e.turns,undefined);
   }
   for(const n of graph.nodes.values()){
     assert.ok(n.x>=0&&n.y>=0&&n.x+224<=graph.width&&n.y+100<=graph.height);
