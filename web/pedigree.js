@@ -72,9 +72,16 @@ const pedigree=(()=>{
    const to={x:c.x+CARD_W/2+(e.role==='sire'?-27:27),y:c.y};
    const middle=(from.y+to.y)/2;
    const control1={x:from.x,y:middle},control2={x:to.x,y:middle};
-   return {...e,from,to,control1,control2};
+   return {...e,from,to,control1,control2,multiGeneration:c.rank-p.rank>1};
   });
   return {nodes,root,paths,width,height};
+ }
+
+ // Dash length is measured in screen pixels (with the same low-zoom
+ // clamp as line widths). Parent role determines colour, not line style.
+ function edgeDash(e,scale=1){
+  const zoom=Math.max(scale,.30);
+  return e.multiGeneration?[8/zoom,5/zoom]:[];
  }
 
  function parse(hash){
@@ -109,7 +116,7 @@ const pedigree=(()=>{
   const graph=layoutGraph(data),root=graph.root;
   const controls=makeEl('div','pedigree-controls');
   const legend=makeEl('div','pedigree-legend');
-  for(const [cls,label] of [['sire','Sire → offspring'],['dam','Dam → offspring'],['selected','Selected dog']]){
+  for(const [cls,label] of [['sire','Sire → offspring'],['dam','Dam → offspring'],['multi-generation','Spans generations'],['selected','Selected dog']]){
    const item=makeEl('span','pedigree-legend-item');item.append(makeEl('i',cls),document.createTextNode(label));legend.append(item);
   }
   const tools=makeEl('div','actions');
@@ -126,6 +133,7 @@ const pedigree=(()=>{
   stage.append(layer);viewport.append(stage);frame.append(canvas,viewport);
   const cards=new Map();
   let active=null,scale=1,raf=0,stopped=false,drag=null,originX=0,originY=0;
+  let fullscreen=false,pageScroll=null,inertElements=[];
   function alignStage(){
    originX=Math.max(0,Math.floor((viewport.clientWidth-Math.ceil(graph.width*scale))/2));
    originY=Math.max(0,Math.floor((viewport.clientHeight-Math.ceil(graph.height*scale))/2));
@@ -145,7 +153,7 @@ const pedigree=(()=>{
     const relevant=active===null||highlight;
     ctx.globalAlpha=relevant?1:.13;
     ctx.strokeStyle=e.role==='sire'?'#47799c':'#a85632';ctx.fillStyle=ctx.strokeStyle;
-    ctx.lineWidth=(highlight?3:1.75)/Math.max(scale,.30);ctx.setLineDash(e.role==='dam'?[8,5]:[]);
+    ctx.lineWidth=(highlight?3:1.75)/Math.max(scale,.30);ctx.setLineDash(edgeDash(e,scale));
     ctx.beginPath();ctx.moveTo(e.from.x,e.from.y);
     ctx.bezierCurveTo(e.control1.x,e.control1.y,e.control2.x,e.control2.y,e.to.x,e.to.y);
     ctx.stroke();ctx.setLineDash([]);
@@ -193,6 +201,51 @@ const pedigree=(()=>{
   button('−',()=>setZoom(scale/1.25)).setAttribute('aria-label','Zoom out');tools.append(zoomLabel);
   button('+',()=>setZoom(scale*1.25)).setAttribute('aria-label','Zoom in');
   button('Fit all',fit);button('Center dog',centerRoot);
+  const fullscreenButton=makeEl('button','secondary pedigree-fullscreen-button');
+  fullscreenButton.type='button';
+  const ns='http://www.w3.org/2000/svg',icon=document.createElementNS(ns,'svg'),iconPath=document.createElementNS(ns,'path');
+  icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('width','22');icon.setAttribute('height','22');
+  icon.setAttribute('fill','none');icon.setAttribute('stroke','currentColor');icon.setAttribute('stroke-width','2');
+  icon.setAttribute('stroke-linecap','round');icon.setAttribute('stroke-linejoin','round');icon.setAttribute('aria-hidden','true');
+  icon.append(iconPath);fullscreenButton.append(icon);frame.append(fullscreenButton);
+  function updateFullscreenButton(){
+   const label=fullscreen?'Exit full screen':'Enter full screen';
+   fullscreenButton.title=label;fullscreenButton.setAttribute('aria-label',label);
+   fullscreenButton.setAttribute('aria-pressed',String(fullscreen));
+   iconPath.setAttribute('d',fullscreen?'M3 9h6V3 M21 9h-6V3 M3 15h6v6 M21 15h-6v6':'M9 3H3v6 M15 3h6v6 M3 15v6h6 M21 15v6h-6');
+  }
+  function toggleFullscreen(value){
+   if(fullscreen===value)return;
+   // Keep the graph's current zoom and logical center, not its old pixel
+   // scroll offsets, when the viewport changes dimensions.
+   const focus={x:(viewport.scrollLeft+viewport.clientWidth/2-originX)/scale,y:(viewport.scrollTop+viewport.clientHeight/2-originY)/scale};
+   fullscreen=value;
+   if(fullscreen){
+    pageScroll={x:window.scrollX,y:window.scrollY};
+    // Keep keyboard focus inside the expanded visualization. Only inert
+    // siblings of its ancestor chain, never the graph or its parents.
+    for(let child=container;child.parentElement;child=child.parentElement){
+     for(const sibling of child.parentElement.children){
+      if(sibling!==child&&!sibling.inert){sibling.inert=true;inertElements.push(sibling)}
+     }
+     if(child.parentElement===document.body)break;
+    }
+   }else{
+    for(const element of inertElements)element.inert=false;
+    inertElements=[];
+   }
+   container.classList.toggle('pedigree-fullscreen',fullscreen);
+   document.body.classList.toggle('pedigree-fullscreen-active',fullscreen);
+   updateFullscreenButton();
+   setZoom(scale,focus);
+   if(!fullscreen&&pageScroll){window.scrollTo(pageScroll.x,pageScroll.y);pageScroll=null}
+  }
+  function onFullscreenKey(event){
+   if(fullscreen&&event.key==='Escape'){event.preventDefault();toggleFullscreen(false);fullscreenButton.focus({preventScroll:true})}
+  }
+  updateFullscreenButton();
+  fullscreenButton.addEventListener('click',()=>toggleFullscreen(!fullscreen));
+  document.addEventListener('keydown',onFullscreenKey);
   viewport.addEventListener('scroll',schedule,{passive:true});
   // Mouse drag pans the background; touch users can scroll natively.
   viewport.addEventListener('pointerdown',ev=>{
@@ -202,11 +255,15 @@ const pedigree=(()=>{
   });
   viewport.addEventListener('pointermove',ev=>{if(drag){viewport.scrollLeft=drag.left+drag.x-ev.clientX;viewport.scrollTop=drag.top+drag.y-ev.clientY}});
   for(const event of ['pointerup','pointercancel','lostpointercapture'])viewport.addEventListener(event,()=>{drag=null;viewport.classList.remove('dragging')});
-  container.replaceChildren(controls,frame,makeEl('p','help','Scroll or drag the background to pan. Select a dog name for details; use ◎ to center the graph on that dog. Hover or focus a dog to highlight its direct connections.'));
+  container.replaceChildren(controls,frame,makeEl('p','help','Scroll or drag the background to pan. Select a dog name for details; use ◎ to center the graph on that dog. Hover or focus a dog to highlight its direct connections. Use the bottom-right button to expand or restore the visualization.'));
   const observer=new ResizeObserver(schedule);observer.observe(viewport);
   const initial=Math.min(1,(viewport.clientWidth-12)/graph.width,(viewport.clientHeight-12)/graph.height);
   if(initial>=.65)fit();else setZoom(.85,{x:root.x+CARD_W/2,y:root.y+CARD_H/2});
-  return ()=>{stopped=true;observer.disconnect();if(raf)window.cancelAnimationFrame(raf)};
+  return ()=>{
+   if(fullscreen)toggleFullscreen(false);
+   document.removeEventListener('keydown',onFullscreenKey);
+   stopped=true;observer.disconnect();if(raf)window.cancelAnimationFrame(raf);
+  };
  }
 
  async function mount(hash,token){
@@ -254,5 +311,5 @@ const pedigree=(()=>{
   }catch(e){if(token===viewToken)$('#pedigree-graph-result').textContent=e.message}
  }
  function dispose(){if(cleanup){cleanup();cleanup=null}}
- return {layoutGraph,page,mount,dispose,href};
+ return {layoutGraph,edgeDash,page,mount,dispose,href};
 })();
