@@ -95,6 +95,20 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		l.Info("indexing job skipped", "reason", "root disabled or run superseded")
 		return nil
 	}
+	isUp := ancestorDirection(j.Direction)
+	var ancestorScope string
+	ancestorComplete := true
+	if isUp {
+		ancestorScope, e = w.ancestorSourceScope(ctx, w.DB)
+		if e != nil { return e }
+		// The explicitly selected root is always refreshed. Other upward
+		// jobs may stop before making any external source requests.
+		if j.Direction != "up" || j.Depth > 0 {
+			reused, err := w.reuseAncestor(ctx, j, ancestorScope)
+			if err != nil { return err }
+			if reused { return nil }
+		}
+	}
 	local, e := catalogueFind(ctx, w.DB, d, false)
 	if e != nil {
 		return e
@@ -202,11 +216,11 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		}
 	}
 	var stored []Sourced
-	isUp := j.Direction == "up" || j.Direction == "up-offspring"
 	for _, s := range selected {
 		l.Debug("storing verified record")
 		_, e = storeRecord(ctx, tx, s.Source, s.Record, d.ID)
 		if errors.Is(e, errConflict) {
+			ancestorComplete = false
 			if e = conflict(ctx, tx, d.ID, s.Source, s.Record.ID, "conflicting dog identity", s.Record); e != nil {
 				return e
 			}
@@ -228,6 +242,7 @@ func (w Worker) process(ctx context.Context, j Job) error {
 				if err != nil {
 					return err
 				}
+				if p.ref != nil && parent == 0 { ancestorComplete = false }
 				if parent != 0 {
 					l.Debug("parent relationship staged", "parent_id",parent,"role",p.role)
 					if e = saveSourceLocations(ctx, tx, parent, s, p.role); e != nil {
@@ -249,6 +264,17 @@ func (w Worker) process(ctx context.Context, j Job) error {
 				}
 			}
 		}
+	}
+	if isUp {
+		// Do not treat a failed or incomplete lookup as a fresh ancestor.
+		// Mark the cache in the same transaction as the verified
+		// records and parent links, while the current job is still active.
+		if len(stored)>0 && !ambiguous && ancestorComplete && len(sourceWarnings)==0 {
+			e = rememberAncestorSearch(ctx, tx, d.ID, ancestorScope, depthAllowed(j.Depth, current.AncestorLimit))
+		} else {
+			e = invalidateAncestorSearch(ctx, tx, d.ID)
+		}
+		if e != nil { return e }
 	}
 	if e = tx.Commit(); e != nil {
 		return e
@@ -457,6 +483,7 @@ func (w Worker) process(ctx context.Context, j Job) error {
 			note = note[:1000]
 		}
 	}
+
 	_, e = tx.ExecContext(ctx, `UPDATE jobs SET state='done',error=$3,lease_until=NULL,updated_at=now() WHERE id=$1 AND attempts=$2 AND state='running'`, j.ID, j.Attempts, note)
 	if e != nil {
 		return e

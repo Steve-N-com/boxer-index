@@ -312,7 +312,7 @@ func applyReview(ctx context.Context,tx *sql.Tx,c reviewItem) error{
   if len(c.IncomingSources)>0{s.Record.URL=c.IncomingSources[0].URL;s.Filenames=c.IncomingSources[0].Files}
   if e=saveSourceLocations(ctx,tx,d.ID,s,"record");e!=nil{return e}
  }
- return nil
+ return invalidateAncestorSearch(ctx,tx,d.ID)
 }
 
 func (a App) resolveReview(w http.ResponseWriter,r *http.Request){

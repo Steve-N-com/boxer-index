@@ -129,6 +129,8 @@ func resolve(ctx context.Context, tx *sql.Tx, source string, r Ref, preferred in
 	for k := range set {
 		id = k
 	}
+	existing := id != 0
+	changedIdentity := false
 	if id != 0 {
 		d, e := dogByID(ctx, tx, id)
 		if e != nil {
@@ -142,6 +144,7 @@ func resolve(ctx context.Context, tx *sql.Tx, source string, r Ref, preferred in
 				return 0, errConflict
 			}
 		}
+		changedIdentity = d.DOB == "" && r.DOB != "" || d.Sex == "" && r.Sex != ""
 		_, e = tx.ExecContext(ctx, `UPDATE dogs SET dob=COALESCE(dob,NULLIF($2,'')::date), sex=CASE WHEN sex='' THEN $3 ELSE sex END WHERE id=$1`, id, r.DOB, r.Sex)
 		if e != nil {
 			return 0, e
@@ -153,14 +156,21 @@ func resolve(ctx context.Context, tx *sql.Tx, source string, r Ref, preferred in
 		}
 	}
 	if registrationKey(r) != "" {
-		if _, e := tx.ExecContext(ctx, `INSERT INTO registrations(registry,number,dog_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, normalize(r.Registry), normalize(r.Registration), id); e != nil {
-			return 0, e
-		}
+		result, e := tx.ExecContext(ctx, `INSERT INTO registrations(registry,number,dog_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, normalize(r.Registry), normalize(r.Registration), id)
+		if e != nil { return 0, e }
+		n, e := result.RowsAffected()
+		if e != nil { return 0, e }
+		changedIdentity = changedIdentity || n > 0
 	}
 	if source != "" && r.ID != "" {
-		if _, e := tx.ExecContext(ctx, `INSERT INTO observations(source,source_id,dog_id,payload) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, source, r.ID, id, string(jsonBytes(r))); e != nil {
-			return 0, e
-		}
+		result, e := tx.ExecContext(ctx, `INSERT INTO observations(source,source_id,dog_id,payload) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, source, r.ID, id, string(jsonBytes(r)))
+		if e != nil { return 0, e }
+		n, e := result.RowsAffected()
+		if e != nil { return 0, e }
+		changedIdentity = changedIdentity || n > 0
+	}
+	if existing && changedIdentity {
+		if e := invalidateAncestorSearch(ctx, tx, id); e != nil { return 0, e }
 	}
 	return id, nil
 }
@@ -232,7 +242,11 @@ func setParent(ctx context.Context, tx *sql.Tx, child, parent int64, role, sourc
 		return errConflict
 	}
 	_, e = tx.ExecContext(ctx, "UPDATE dogs SET "+role+"_id=$2 WHERE id=$1", child, parent)
-	return e
+	if e != nil { return e }
+	if old == nil || *old != parent {
+		return invalidateAncestorSearch(ctx, tx, child)
+	}
+	return nil
 }
 func addParent(ctx context.Context, tx *sql.Tx, child int64, ref *Ref, role, source, sid string) (int64, error) {
 	if ref == nil {
