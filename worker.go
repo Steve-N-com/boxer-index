@@ -390,9 +390,12 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		}
 		seenChildren := map[string]bool{}
 		for _, s := range children {
-			key := s.Source+"\x00"+s.Record.ID
-			if seenChildren[key] {continue}
-			seenChildren[key]=true
+			switch s.Source {
+			case cediaSource,afExhibitionSource,sccExpoSource:
+				key := s.Source+"\x00"+s.Record.ID+"\x00"+string(jsonBytes(s.Record))
+				if seenChildren[key] {continue}
+				seenChildren[key]=true
+			}
 			role := ""
 			if s.Record.Sire != nil && matches(d, *s.Record.Sire, s.Source, ids) {
 				role = "sire"

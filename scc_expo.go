@@ -32,17 +32,30 @@ func sccExpoProfile(page expoRendered, location string)(Record,error){
 		number,r.Name=m[1],strings.TrimSpace(m[2])
 	}
 	fields:=map[string]string{}
+	labels:=[]string{"numéro d'enregistrement","sexe","race","date de naissance","père","mère","puce","tatouage","eleveur","éleveur","propriétaire","date de jugement","résultats","commentaire de jugement"}
+	labelValue:=func(line string)(string,string){
+		line=strings.TrimSpace(line)
+		lower:=strings.ToLower(line)
+		for _,label:=range labels{
+			if lower==label || lower==label+":" {return label,""}
+			if strings.HasPrefix(lower,label+":"){return label,strings.TrimSpace(line[len(label)+1:])}
+		}
+		return "",""
+	}
 	lines:=strings.Split(page.Text,"\n")
 	for i,line:=range lines {
-		label:=sccLabel(line)
+		label,value:=labelValue(line)
 		switch label {
 		case "numéro d'enregistrement","sexe","race","date de naissance","père","mère":
-			j:=i+1
-			for j<len(lines)&&strings.TrimSpace(lines[j])==""{j++}
-			if j<len(lines) {
-				if _,exists:=fields[label];exists{return r,errors.New("ambiguous SCC Expo identity label")}
-				fields[label]=strings.TrimSpace(lines[j])
+			if _,exists:=fields[label];exists{return r,errors.New("ambiguous SCC Expo identity label")}
+			if value=="" {
+				j:=i+1
+				for j<len(lines)&&strings.TrimSpace(lines[j])==""{j++}
+				if j<len(lines) {
+					if next,_:=labelValue(lines[j]);next=="" {value=strings.TrimSpace(lines[j])}
+				}
 			}
+			fields[label]=value
 		}
 	}
 	r.Sex=sccSex(fields["sexe"])

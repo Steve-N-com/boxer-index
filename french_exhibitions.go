@@ -194,9 +194,15 @@ func afExhibitionRecords(doc *html.Node, location string) ([]Record,error) {
 			if r.DOB!="" {current=&r}
 			continue
 		}
-		if current!=nil && len(cells)>=2 {
-			// Only inspect the designated parent cell, never the owner's cell.
-			if strings.Count(cells[1]," / ")==1 { expoParents(current,cells[1]," / ");finish() }
+		if current!=nil && len(cells)>=1 {
+			// The rank may span rows. The parent cell is the first
+			// nonempty cell, or follows an empty rank cell. Never inspect
+			// subsequent owner cells.
+			parentCell:=cells[0]
+			if parentCell=="" && len(cells)>=2 {parentCell=cells[1]}
+			if strings.Count(parentCell," / ")==1 && !strings.HasPrefix(parentCell,"à ") {
+				expoParents(current,parentCell," / ");finish()
+			}
 		}
 	}
 	finish()
@@ -217,7 +223,7 @@ func exhibitionSelect(source string,d Dog,ids map[string]map[string]bool,all []R
 		// Explicitly identified parents can be indexed even if the parent
 		// was not entered in the exhibition in its own right.
 		for _,p:=range []*Ref{r.Sire,r.Dam} {
-			if p==nil || registrationKey(*p)=="" || !matches(d,*p,source,ids) {continue}
+			if p==nil || registrationKey(*p)=="" || !matches(d,*p,source,ids) && !sameName(d,*p) {continue}
 			parent:=Record{Ref:*p,URL:r.URL}
 			parent.ID=expoID(parent,r.URL,"parent")
 			candidates=append(candidates,Sourced{Source:source,Record:parent})

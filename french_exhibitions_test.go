@@ -48,8 +48,8 @@ func TestCediaShowRecords(t *testing.T){
 }
 func TestAFHistoricalShowRecords(t *testing.T){
 	doc:=expoDoc(t,`<table><tr><td colspan="5">Classe Baby Femelle Bringée (Sample)</td></tr>
-	<tr><td>1 TP</td><td>EXAMPLE BOXER</td><td>LOF 167092</td><td>Identif. 123456789012345</td><td>naiss. 09/12/2025</td></tr>
-	<tr><td></td><td colspan="3">EXAMPLE FATHER / EXAMPLE MOTHER</td><td>à PERSON</td></tr>
+	<tr><td rowspan="2">1 TP</td><td>EXAMPLE BOXER</td><td>LOF 167092</td><td>Identif. 123456789012345</td><td>naiss. 09/12/2025</td></tr>
+	<tr><td colspan="3">EXAMPLE FATHER / EXAMPLE MOTHER</td><td>à PERSON</td></tr>
 	<tr><td colspan="5">Classe Baby Mâle Fauve (Sample)</td></tr>
 	<tr><td>2 TP</td><td>OTHER BOXER</td><td>en cours</td><td>Identif. 123456789012345</td><td>naiss. 10/12/2025</td></tr></table>`)
 	records,e:=afExhibitionRecords(doc,testAFExpoURL)
