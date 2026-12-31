@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -67,6 +68,64 @@ func TestDutchProfile(t *testing.T) {
 		t.Fatal("accepted non-Boxer profile")
 	}
 }
+// Server-side HTML has an Id column which the registry's client-side
+// DataTables code removes before displaying the table.
+func dutchFixtureWithIDs() string {
+	s := strings.Replace(dutchFixture, `<table id="tblNakomelingen"><thead><tr><th>Naam</th>`, `<table id="tblNakomelingen"><thead><tr><th>Id</th><th>Naam</th>`, 1)
+	s = strings.Replace(s, "<tr><td>Example Child", "<tr><td>4</td><td>Example Child", 1)
+	s = strings.Replace(s, "<tr><td>Unrelated breed", "<tr><td>99</td><td>Unrelated breed", 1)
+	return s
+}
+
+func TestDutchOffspringHiddenIDs(t *testing.T) {
+	// Model the 123 entries on the public Easy Rider profile using invented
+	// dog names, registration numbers and IDs, without live registry requests.
+	fixture := dutchFixtureWithIDs()
+	var rows strings.Builder
+	for i := 0; i < 122; i++ {
+		fmt.Fprintf(&rows, `<tr><td>%d</td><td>Example Offspring %d</td><td>LOF2 %d</td><td></td><td>Boxer Gestroomd</td><td>ONBEKEND</td><td>Reu</td></tr>`, 1000+i, i, 200000+i)
+	}
+	fixture = strings.Replace(fixture, "</tbody></table>", rows.String()+"</tbody></table>", 1)
+	fixture += `<table id="tblNestgenoten"><tr><td>123456</td><td>Example Sibling</td><td>76543</td><td>12-01-2024</td><td>Boxer Geel</td><td>GEEL</td><td>Reu</td></tr></table>`
+	doc, err := html.Parse(strings.NewReader(fixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, children, err := dutchProfile(doc, "1", dutchOrigin, true)
+	if err != nil || len(children) != 123 {
+		t.Fatalf("expected 123 offspring, got %d: %v", len(children), err)
+	}
+	first := children[0].Record
+	if first.ID != "4" || first.URL != dutchOrigin+dutchDetails+"4" || first.Sire == nil || *first.Sire != r.Ref || first.Dam != nil {
+		t.Fatalf("unexpected first offspring: %+v", first)
+	}
+	last := children[len(children)-1].Record
+	if last.ID != "1121" || last.URL != dutchOrigin+dutchDetails+"1121" || last.DOB != "" {
+		t.Fatalf("unexpected final offspring: %+v", last)
+	}
+	for _, child := range children {
+		if child.Source != dutchSource || child.Record.Sire == nil || child.Record.Sire.ID != r.ID {
+			t.Fatalf("incorrect source or relationship: %+v", child)
+		}
+	}
+}
+
+func TestDutchOffspringRejectsConflictingIDs(t *testing.T) {
+	for _, fixture := range []string{
+		strings.Replace(dutchFixtureWithIDs(), "<td>4</td><td>Example Child", "<td>invalid</td><td>Example Child", 1),
+		strings.Replace(dutchFixtureWithIDs(), "<td>4</td><td>Example Child</td>", `<td>4</td><td><a href="/Home/Details/5">Example Child</a></td>`, 1),
+	} {
+		doc, err := html.Parse(strings.NewReader(fixture))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, children, err := dutchProfile(doc, "1", dutchOrigin, true)
+		if err == nil || len(children) != 0 || r.ID != "1" {
+			t.Fatalf("expected verified parent and no offspring: %+v, %v, %v", r, children, err)
+		}
+	}
+}
+
 func TestDutchWorkerIntegration(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
@@ -80,10 +139,10 @@ func TestDutchWorkerIntegration(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "text/html")
 		if r.URL.Path == dutchDetails+"1" {
-			w.Write([]byte(dutchFixture))
+			w.Write([]byte(dutchFixtureWithIDs()))
 			return
 		}
-		if r.URL.Path == dutchDetails+"2" || r.URL.Path == dutchDetails+"3" {
+		if r.URL.Path == dutchDetails+"2" || r.URL.Path == dutchDetails+"3" || r.URL.Path == dutchDetails+"4" {
 			w.WriteHeader(404)
 			return
 		}
@@ -136,14 +195,14 @@ func TestDutchWorkerIntegration(t *testing.T) {
 	}
 	var location string
 	must(db.QueryRow("SELECT location FROM source_locations WHERE dog_id=$1 AND source=$2 AND kind='url'", child, dutchSource).Scan(&location))
-	if location != server.URL+dutchDetails+"1#nav-Nakomelingen" {
+	if location != server.URL+dutchDetails+"4" {
 		t.Fatalf("wrong evidence URL: %s", location)
 	}
 	ids := map[string]map[string]bool{}
 	if _, err = registry.lookup(ctx, Dog{ID: id, Name: "Wrong Boxer"}, ids, nil); err == nil || len(ids) != 0 {
 		t.Fatal("unverified seed accepted")
 	}
-	if !strings.Contains(strings.Join(paths, ","), dutchDetails+"2") || !strings.Contains(strings.Join(paths, ","), dutchDetails+"3") {
-		t.Fatalf("missing linked ancestor requests %v", paths)
+	if !strings.Contains(strings.Join(paths, ","), dutchDetails+"2") || !strings.Contains(strings.Join(paths, ","), dutchDetails+"3") || !strings.Contains(strings.Join(paths, ","), dutchDetails+"4") {
+		t.Fatalf("missing linked ancestor or offspring requests %v", paths)
 	}
 }
