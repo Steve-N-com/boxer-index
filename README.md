@@ -347,11 +347,22 @@ scheduled refresh can index cancelled tasks again, and explicitly using
 including paused and cancelled tasks. To stop ongoing scheduled indexing
 for a dog, disable its indexing root instead.
 
+Use **Pause all**, **Resume all** or **Cancel all** to apply the respective
+action to all eligible tasks in all current indexing runs, across every
+page. Cancel all includes paused tasks and requires confirmation.
+Running, completed and failed tasks are unaffected. This is a one-time
+action on the queue, not a global worker pause: running jobs may discover
+new tasks and future runs may enqueue additional work. The UI reports
+the number of tasks changed.
+
 The authenticated JSON endpoint `POST /api/jobs/{id}/action` accepts
 `{"action":"pause"}`, `{"action":"resume"}`, or `{"action":"cancel"}`.
 It returns the job ID and new state. Invalid transitions return HTTP 409,
 and jobs no longer in the current run return HTTP 404. The existing
-application request headers are required.
+application request headers are required. The bulk endpoint
+`POST /api/jobs/action` accepts the same actions, affects all eligible
+current-run tasks in one transaction, and returns `affected` (the number
+of jobs changed) and `state`. Zero eligible jobs is a successful no-op.
 
 API clients can request `GET /api/dogs?q=...&page=1&page_size=50` or
 `GET /api/jobs?page=1&page_size=50`. Both return an object containing

@@ -136,6 +136,7 @@ func (a App) routes() http.Handler {
 	m.HandleFunc("POST /api/roots/{id}/refresh", a.refresh)
 	m.HandleFunc("GET /api/jobs", a.jobs)
 	m.HandleFunc("POST /api/jobs/{id}/action", a.jobAction)
+	m.HandleFunc("POST /api/jobs/action", a.bulkJobAction)
 	m.HandleFunc("GET /api/conflicts", a.conflicts)
 	m.HandleFunc("POST /api/conflicts/{id}/ack", a.ack)
 	m.HandleFunc("POST /api/conflicts/{id}/resolve", a.resolveReview)

@@ -65,3 +65,6 @@
 .job-cancel{color:#a34c29}
 .queue-stats{grid-template-columns:repeat(3,minmax(0,1fr))}
 @media(max-width:700px){.queue-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.queue-bulk-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-bottom:16px}
+.queue-bulk-actions .help{margin:0}
