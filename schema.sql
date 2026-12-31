@@ -44,12 +44,17 @@ CREATE TABLE IF NOT EXISTS roots (
 CREATE TABLE IF NOT EXISTS jobs (
  id bigserial PRIMARY KEY, root_id bigint NOT NULL REFERENCES roots(dog_id) ON DELETE CASCADE,
  run bigint NOT NULL, dog_id bigint NOT NULL REFERENCES dogs, direction text NOT NULL CHECK(direction IN ('self','up','down','up-offspring')),
- depth int NOT NULL CHECK(depth>=0), state text NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','running','done','failed')),
+ depth int NOT NULL CHECK(depth>=0), state text NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','running','done','failed','paused','cancelled')),
  attempts int NOT NULL DEFAULT 0, available_at timestamptz NOT NULL DEFAULT now(),
  lease_until timestamptz, error text NOT NULL DEFAULT '', updated_at timestamptz NOT NULL DEFAULT now(),
  UNIQUE(root_id,run,dog_id,direction)
 );
 CREATE INDEX IF NOT EXISTS jobs_ready ON jobs(state,available_at);
+
+-- Allow user-controlled states on existing installations as well as new ones.
+ALTER TABLE jobs DROP CONSTRAINT IF EXISTS jobs_state_check;
+ALTER TABLE jobs ADD CONSTRAINT jobs_state_check
+ CHECK(state IN ('queued','running','done','failed','paused','cancelled'));
 
 -- Preserve source locations independently of the latest observation payload.
 ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS filenames text[] NOT NULL DEFAULT '{}';

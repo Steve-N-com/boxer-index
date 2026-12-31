@@ -25,7 +25,7 @@ func (w Worker) schedule(ctx context.Context) error {
 	if e = lock(ctx, tx); e != nil {
 		return e
 	}
-	ids, e := idsFor(ctx, tx, `SELECT dog_id FROM roots r WHERE enabled AND next_run<=now() AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.root_id=r.dog_id AND j.run=r.run AND j.state IN ('queued','running')) LIMIT 100`)
+	ids, e := idsFor(ctx, tx, `SELECT dog_id FROM roots r WHERE enabled AND next_run<=now() AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.root_id=r.dog_id AND j.run=r.run AND j.state IN ('queued','running','paused')) LIMIT 100`)
 	if e != nil {
 		return e
 	}

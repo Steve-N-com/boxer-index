@@ -327,7 +327,18 @@ func putRoot(ctx context.Context, tx *sql.Tx, r Root) error {
 	return e
 }
 func enqueue(ctx context.Context, q querier, r Root, dog int64, direction string, depth int) error {
-	_, e := q.ExecContext(ctx, `INSERT INTO jobs(root_id,run,dog_id,direction,depth) VALUES($1,$2,$3,$4,$5) ON CONFLICT(root_id,run,dog_id,direction) DO UPDATE SET depth=EXCLUDED.depth,state='queued',attempts=0,available_at=now(),lease_until=NULL,error='' WHERE jobs.depth>EXCLUDED.depth`, r.DogID, r.Run, dog, direction, depth)
+	// A rediscovered shorter route must not override a user pause or
+	// resurrect a cancelled task in this run. Preserve a paused task's
+	// cooldown and retry history while updating its remaining depth.
+	_, e := q.ExecContext(ctx, `INSERT INTO jobs(root_id,run,dog_id,direction,depth) VALUES($1,$2,$3,$4,$5)
+		ON CONFLICT(root_id,run,dog_id,direction) DO UPDATE SET
+		depth=EXCLUDED.depth,
+		state=CASE WHEN jobs.state='paused' THEN 'paused' ELSE 'queued' END,
+		attempts=CASE WHEN jobs.state='paused' THEN jobs.attempts ELSE 0 END,
+		available_at=CASE WHEN jobs.state='paused' THEN jobs.available_at ELSE now() END,
+		lease_until=NULL,error=CASE WHEN jobs.state='paused' THEN jobs.error ELSE '' END,
+		updated_at=now()
+		WHERE jobs.depth>EXCLUDED.depth AND jobs.state<>'cancelled'`, r.DogID, r.Run, dog, direction, depth)
 	return e
 }
 func startRun(ctx context.Context, tx *sql.Tx, id int64) error {

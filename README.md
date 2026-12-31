@@ -335,6 +335,24 @@ selector to navigate all records. Dog searches count only matching dogs and
 restart on the first page. Queue refresh retains the selected page, clamping
 to the last available page if the current run changes.
 
+On the **Indexing queue** page, use **Pause** or **Cancel** for a queued
+task, or **Resume** / **Cancel** for a paused task. Paused jobs keep their
+retry attempts and cooldown and will not be claimed by the worker, even
+after a restart. Automatic refresh waits while a run has paused tasks.
+Cancellation is permanent for that task in the current run (including
+if another pedigree path discovers it again); it never removes indexed
+dogs or stops other jobs. Running jobs are not interrupted. The next
+scheduled refresh can index cancelled tasks again, and explicitly using
+**Index now** or changing root configuration replaces the current run,
+including paused and cancelled tasks. To stop ongoing scheduled indexing
+for a dog, disable its indexing root instead.
+
+The authenticated JSON endpoint `POST /api/jobs/{id}/action` accepts
+`{"action":"pause"}`, `{"action":"resume"}`, or `{"action":"cancel"}`.
+It returns the job ID and new state. Invalid transitions return HTTP 409,
+and jobs no longer in the current run return HTTP 404. The existing
+application request headers are required.
+
 API clients can request `GET /api/dogs?q=...&page=1&page_size=50` or
 `GET /api/jobs?page=1&page_size=50`. Both return an object containing
 `items`, `page`, `page_size`, `total`, and `total_pages`. Pages are

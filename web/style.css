@@ -57,3 +57,11 @@
 .pedigree-picker-item{display:flex;flex-direction:column;gap:4px;border:1px solid var(--border);border-radius:8px;padding:12px;color:var(--green)}
 .pedigree-picker-item:hover{background:#f5f8f3;border-color:var(--green)}
 @media(max-width:650px){.pedigree-generation-form input{width:8rem}.pedigree-viewport{height:60vh}}
+
+.pill.paused{background:#fff0c7;color:#805b17}
+.pill.cancelled{background:#f0e2e0;color:#8b4236}
+.job-actions{flex-wrap:nowrap}
+.job-actions button{padding:6px 10px;font-size:12px}
+.job-cancel{color:#a34c29}
+.queue-stats{grid-template-columns:repeat(3,minmax(0,1fr))}
+@media(max-width:700px){.queue-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}

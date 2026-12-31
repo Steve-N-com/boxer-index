@@ -7,7 +7,7 @@ const test = require('node:test');
 const source = fs.readFileSync(path.join(__dirname, '../web/app.js'), 'utf8');
 // Run the actual application helpers, without the initial page load.
 const script = source.replace(/\brender\(\);\s*$/, '');
-function fixture(fetch, hash = '#dogs') {
+function fixture(fetch, hash = '#dogs', confirm = () => true) {
   const elements = new Map([
     ['#dog-results', {innerHTML: ''}],
     ['#dog-search', {value: ''}],
@@ -24,7 +24,7 @@ function fixture(fetch, hash = '#dogs') {
       querySelectorAll: () => [],
       addEventListener: () => {},
     },
-    window: {addEventListener: () => {}, setInterval: () => {}},
+    window: {addEventListener: () => {}, setInterval: () => {}, confirm},
   });
   vm.runInContext(script, context);
   return {elements, run: expr => vm.runInContext(expr, context)};
@@ -79,4 +79,45 @@ test('queue refresh retains page and adopts the server-clamped page', async () =
   assert.match(elements.get('#view').innerHTML, /0 results/);
   await run("render()");
   assert.match(requested.at(-1), /page=1&page_size=50/);
+});
+
+test('queue actions appear only for queued and paused tasks', () => {
+  const {run} = fixture(() => { throw Error('unexpected request'); });
+  const queued = run("jobActions({id:9,state:'queued',name:'Boxer & Co'})");
+  assert.match(queued, /data-job-id="9" data-job-action="pause"/);
+  assert.match(queued, /data-job-action="cancel"/);
+  assert.doesNotMatch(queued, /data-job-action="resume"/);
+  assert.match(queued, /Boxer &amp; Co/);
+  const paused = run("jobActions({id:9,state:'paused',name:'Boxer'})");
+  assert.match(paused, /data-job-action="resume"/);
+  assert.match(paused, /data-job-action="cancel"/);
+  for (const state of ['running', 'cancelled', 'failed', 'done']) {
+    assert.equal(run("jobActions({id:9,state:'"+state+"'})"), '—');
+  }
+  assert.doesNotMatch(run("jobTable([{id:9,state:'queued'}])"), /data-job-action/);
+  assert.match(run("jobTable([{id:9,state:'queued',root_id:5,root_name:'Root Boxer'}],true)"), /Root Boxer/);
+});
+
+test('queue actions use authenticated mutation and retain the page', async () => {
+  const requests = [];
+  let confirm = false;
+  const {run, elements} = fixture(async (url, options) => {
+    requests.push({url, options});
+    if (url === '/api/status') return response({queued: 0, running: 0, paused: 1, cancelled: 0, failed: 0, conflicts: 0});
+    if (options?.method === 'POST') return response({id: 42, state: 'paused'});
+    return response(page(3, 50, 150));
+  }, '#jobs', () => confirm);
+  await run("queueList.page=3; changeJob({dataset:{jobId:'42',jobAction:'pause'}})");
+  assert.equal(requests[0].url, '/api/jobs/42/action');
+  assert.equal(requests[0].options.method, 'POST');
+  assert.equal(requests[0].options.headers['X-Boxer-Request'], '1');
+  assert.equal(requests[0].options.body, '{"action":"pause"}');
+  assert.match(requests.at(-1).url, /page=3/);
+  assert.match(elements.get('#notice').textContent, /paused/);
+  const count = requests.length;
+  await run("changeJob({dataset:{jobId:'42',jobAction:'cancel'}})");
+  assert.equal(requests.length, count);
+  confirm = true;
+  await run("changeJob({dataset:{jobId:'42',jobAction:'cancel'}})");
+  assert.equal(requests[count].options.body, '{"action":"cancel"}');
 });
