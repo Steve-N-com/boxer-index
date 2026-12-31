@@ -116,7 +116,7 @@ func listDogs(ctx context.Context, db *sql.DB, term string, p pageRequest) (page
 }
 
 // Keep the existing queue scope (current runs only) and priority ordering.
-const jobPageFrom = ` FROM jobs j JOIN dogs d ON d.id=j.dog_id JOIN roots r ON r.dog_id=j.root_id AND r.run=j.run`
+const jobPageFrom = ` FROM jobs j JOIN dogs d ON d.id=j.dog_id JOIN roots r ON r.dog_id=j.root_id AND r.run=j.run JOIN dogs rd ON rd.id=r.dog_id`
 
 func listJobs(ctx context.Context, db *sql.DB, p pageRequest) (pageResult[Job], error) {
 	var result pageResult[Job]
@@ -130,14 +130,14 @@ func listJobs(ctx context.Context, db *sql.DB, p pageRequest) (pageResult[Job], 
 		return result, err
 	}
 	result = newPage[Job](p, total)
-	rows, err := tx.QueryContext(ctx, `SELECT j.id,j.root_id,j.run,j.dog_id,j.direction,j.depth,j.state,j.attempts,j.error,d.name`+jobPageFrom+` ORDER BY CASE j.state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 WHEN 'failed' THEN 2 ELSE 3 END,j.updated_at DESC,j.id DESC LIMIT $1 OFFSET $2`, result.PageSize, result.offset())
+	rows, err := tx.QueryContext(ctx, `SELECT j.id,j.root_id,j.run,j.dog_id,j.direction,j.depth,j.state,j.attempts,j.error,d.name,rd.name`+jobPageFrom+` ORDER BY CASE j.state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 WHEN 'paused' THEN 2 WHEN 'failed' THEN 3 WHEN 'cancelled' THEN 4 ELSE 5 END,j.updated_at DESC,j.id DESC LIMIT $1 OFFSET $2`, result.PageSize, result.offset())
 	if err != nil {
 		return result, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var j Job
-		if err = rows.Scan(&j.ID, &j.RootID, &j.Run, &j.DogID, &j.Direction, &j.Depth, &j.State, &j.Attempts, &j.Error, &j.Name); err != nil {
+		if err = rows.Scan(&j.ID, &j.RootID, &j.Run, &j.DogID, &j.Direction, &j.Depth, &j.State, &j.Attempts, &j.Error, &j.Name, &j.RootName); err != nil {
 			return result, err
 		}
 		result.Items = append(result.Items, j)

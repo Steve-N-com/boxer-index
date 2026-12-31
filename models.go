@@ -50,6 +50,7 @@ type Root struct {
 type Job struct {
 	ID        int64  `json:"id"`
 	RootID    int64  `json:"root_id"`
+	RootName  string `json:"root_name"`
 	Run       int64  `json:"run"`
 	DogID     int64  `json:"dog_id"`
 	Direction string `json:"direction"`

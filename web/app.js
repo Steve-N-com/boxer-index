@@ -43,7 +43,25 @@ function searchDogs(){
  return loadDogs();
 }
 function notice(message,error=false){const n=$('#notice');n.textContent=message;n.className='notice'+(error?' error':'');n.hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>n.hidden=true,7000)}
-function jobTable(jobs){return jobs.length?table(['Dog','Direction','Depth','Status','Attempts','Result'],jobs.map(j=>[dogLink(j.dog_id,j.name),esc(({up:'Ancestors',down:'Offspring',self:'Dog only','up-offspring':'Offspring ancestors'})[j.direction]),j.depth,pill(j.state),j.attempts,'<span class="help">'+esc(j.error||'—')+'</span>'])):empty('No indexing jobs yet. Add an indexing root to begin.')}
+function jobActions(j){
+ const button=(action,label)=>'<button type="button" class="secondary'+(action==='cancel'?' job-cancel':'')+'" data-job-id="'+Number(j.id)+'" data-job-action="'+action+'" aria-label="'+label+' task for '+esc(j.name)+'">'+label+'</button>';
+ if(j.state==='queued')return '<div class="actions job-actions">'+button('pause','Pause')+button('cancel','Cancel')+'</div>';
+ if(j.state==='paused')return '<div class="actions job-actions">'+button('resume','Resume')+button('cancel','Cancel')+'</div>';
+ return '—';
+}
+function jobTable(jobs,controls=false){
+ if(!jobs.length)return empty('No indexing jobs yet. Add an indexing root to begin.');
+ const heads=['Dog',...(controls?['Indexing root']:[]),'Direction','Depth','Status','Attempts','Result',...(controls?['Actions']:[])];
+ return table(heads,jobs.map(j=>[dogLink(j.dog_id,j.name),...(controls?[dogLink(j.root_id,j.root_name||('Dog #'+j.root_id))]:[]),esc(({up:'Ancestors',down:'Offspring',self:'Dog only','up-offspring':'Offspring ancestors'})[j.direction]),j.depth,pill(j.state),j.attempts,'<span class="help">'+esc(j.error||'—')+'</span>',...(controls?[jobActions(j)]:[])]));
+}
+async function changeJob(b){
+ const action=b.dataset.jobAction;
+ if(action==='cancel'&&!window.confirm('Cancel this task for the current indexing run? Already indexed data is kept. A future indexing run may queue it again.'))return;
+ b.disabled=true;
+ await api('jobs/'+Number(b.dataset.jobId)+'/action',{action});
+ notice(({pause:'Task paused.',resume:'Task resumed.',cancel:'Task cancelled.'})[action]);
+ await render();
+}
 function rootCards(roots){return roots.length?'<div class="root-list">'+roots.map(r=>'<article class="root-card"><div class="root-top"><div><h2>'+dogLink(r.dog_id,r.name)+'</h2><p class="help">Next refresh: '+esc(r.enabled?date(r.next_run):'Paused')+'</p></div><div class="actions">'+pill(r.enabled?'enabled':'paused')+'<button class="secondary" data-edit="'+r.dog_id+'">Configure</button><button class="secondary" data-refresh="'+r.dog_id+'" '+(r.enabled?'':'disabled')+'>↻ Index now</button></div></div><div class="root-specs"><div><small>Ancestors</small><strong>'+esc(r.ancestors?gen(r.ancestor_limit):'Off')+'</strong></div><div><small>Offspring</small><strong>'+esc(r.offspring?gen(r.offspring_limit):'Off')+'</strong></div><div><small>Refresh interval</small><strong>'+r.refresh_hours+' hours</strong></div></div></article>').join('')+'</div>':empty('No indexing roots yet. Add a Boxer to start building your pedigree database.')}
 function renderSourceLocations(container,locations){
  if(!locations.length){container.textContent='No source links or filenames recorded yet. Older file imports can be reimported to capture their filenames.';container.className='empty';return}
@@ -95,7 +113,7 @@ async function render(){
   if(page==='overview'){
    const [roots,jobs]=await Promise.all([api('roots'),api('jobs?page=1&page_size=8')]);if(token!==viewToken)return;
    html=pageHead('Pedigree overview','Build a connected pedigree database around the Boxers you choose.','<button class="primary" data-add>＋ Index a dog</button>')+
-   '<div class="stat-grid">'+[['Indexed dogs',status.dogs,'Unique canonical records'],['Indexing roots',status.roots,'Active selections'],['Pending jobs',status.queued+status.running,status.running+' currently running'],['Review needed',status.conflicts,status.failed+' failed jobs']].map(([l,n,s])=>'<div class="stat"><small>'+esc(l)+'</small><strong>'+n+'</strong><span>'+esc(s)+'</span></div>').join('')+'</div>'+
+   '<div class="stat-grid">'+[['Indexed dogs',status.dogs,'Unique canonical records'],['Indexing roots',status.roots,'Active selections'],['Pending jobs',status.queued+status.running,status.running+' running · '+(status.paused??0)+' paused'],['Review needed',status.conflicts,status.failed+' failed jobs']].map(([l,n,s])=>'<div class="stat"><small>'+esc(l)+'</small><strong>'+n+'</strong><span>'+esc(s)+'</span></div>').join('')+'</div>'+
    (status.catalogue===0&&!status.api_enabled&&!(status.public_registries||[]).some(s=>s.enabled)?'<div class="intro"><div><h2>Connect your first data source</h2><p>Import an authorised pedigree file, then choose the dogs whose family trees you want to index.</p></div><a class="primary" href="#sources">Import data</a></div>':'')+
    '<div class="panel"><div class="panel-title"><h2>Indexing roots</h2><a class="link" href="#roots">Manage roots →</a></div>'+rootCards(roots.slice(0,4))+'</div><div class="panel"><div class="panel-title"><h2>Recent indexing work</h2><a class="link" href="#jobs">View queue →</a></div>'+jobTable(jobs.items)+'</div>';
   }else if(page==='dogs'){
@@ -120,7 +138,7 @@ async function render(){
    '<div class="grid2"><div class="panel"><h2>Import records</h2><p class="sub">Upload a JSON or CSV export with stable source IDs.</p><form id="import-form" class="form-section"><div class="field"><label for="source-name">Source name</label><input id="source-name" list="registry-source-names" required maxlength="80" placeholder="e.g. My pedigree files"><datalist id="registry-source-names">'+(status.public_registries||[]).map(s=>'<option value="'+esc(s.id)+'">'+esc(s.name)+'</option>').join('')+'</datalist></div><div class="field"><label for="source-file">Data file</label><input id="source-file" type="file" accept=".json,.csv" required><p class="help">Up to 20 MB request size and 50,000 records. Reusing the same source name and IDs updates existing catalogue records.</p></div><div class="field"><label class="check"><input type="checkbox" required> I have permission to use these records in my private database.</label></div><button class="primary" type="submit">Import to catalogue</button></form></div>'+
    '<div class="panel"><h2>Connected sources</h2><p class="sub">Catalogue records are not counted as indexed dogs.</p><div class="form-section">'+(sources.length?table(['Source','Records'],sources.map(s=>[esc(s.source),s.count])):empty('No source files imported.'))+'<div class="conflict"><h3>Authorised API connector</h3>'+pill(status.api_enabled?'enabled':'disabled')+'<p class="help">Configured using the SOURCE_API_URL environment variable.</p></div></div></div></div><div class="panel"><h2>Public registries</h2><p class="sub">Enable supported sources with PUBLIC_REGISTRIES only after confirming permission.</p>'+table(['Source','Status','Capabilities'],(status.public_registries||[]).map(s=>['<a href="'+esc(s.url)+'" target="_blank" rel="noopener noreferrer">'+esc(s.name)+'</a>',pill(s.enabled?'enabled':'disabled'),esc(s.capability)+(s.terms_url?' · <a href="'+esc(s.terms_url)+'" target="_blank" rel="noopener noreferrer">Terms of use</a>':'')]))+'</div>';
   }else if(page==='jobs'){
-   const jobs=await api('jobs?'+pageQuery(queueList));if(token!==viewToken)return;queueList.page=jobs.page;html=pageHead('Indexing queue','Monitor work for active roots. Failed jobs retry up to five attempts.','<button class="secondary" id="queue-refresh">↻ Refresh queue</button>')+'<div class="stat-grid">'+[['Queued',status.queued],['Running',status.running],['Failed',status.failed],['Review items',status.conflicts]].map(([l,n])=>'<div class="stat"><small>'+l+'</small><strong>'+n+'</strong></div>').join('')+'</div><div class="panel">'+jobTable(jobs.items)+pagination(jobs,'jobs')+'</div>';
+   const jobs=await api('jobs?'+pageQuery(queueList));if(token!==viewToken)return;queueList.page=jobs.page;html=pageHead('Indexing queue','Pause or cancel queued tasks, or resume paused tasks. Running tasks finish normally. Changes apply to the current indexing run.','<button class="secondary" id="queue-refresh">↻ Refresh queue</button>')+'<div class="stat-grid queue-stats">'+[['Queued',status.queued],['Running',status.running],['Paused',status.paused??0],['Cancelled',status.cancelled??0],['Failed',status.failed],['Review items',status.conflicts]].map(([l,n])=>'<div class="stat"><small>'+l+'</small><strong>'+n+'</strong></div>').join('')+'</div><div class="panel">'+jobTable(jobs.items,true)+pagination(jobs,'jobs')+'</div>';
   }else if(page==='review'){
    const rows=await api('conflicts');if(token!==viewToken)return;
    html=pageHead('Review conflicts','Compare the indexed value with the source report and choose which value to keep. Unverified identities and invalid pedigree links cannot be accepted automatically.')+'<div class="panel">'+(rows.length?rows.map(reviewCard).join(''):empty('No unresolved conflicts.'))+'</div>';
@@ -167,13 +185,14 @@ document.addEventListener('click',async ev=>{
   if(b.hasAttribute('data-add'))rootDialog();
   else if(b.dataset.edit){const d=await api('dogs/'+b.dataset.edit);rootDialog(d.root||defaults,d.dog,d.dutch_dog_data_url||"",d.chiens_de_france_url||"",d.centrale_canine_url||"")}
   else if(b.dataset.refresh){b.disabled=true;await api('roots/'+b.dataset.refresh+'/refresh',{});notice('Indexing run queued.');await render()}
+  else if(b.dataset.jobAction){await changeJob(b)}
   else if(b.dataset.review){b.disabled=true;await api('conflicts/'+b.dataset.review+'/resolve',{choice:b.dataset.choice,token:b.dataset.token});notice(b.dataset.choice==='incoming'?'Source value saved.':'Indexed value retained.');await render()}
   else if(b.dataset.ack){await api('conflicts/'+b.dataset.ack+'/ack',{});notice('Conflict acknowledged; no records were merged.');await render()}
   else if(b.dataset.list&&b.dataset.page){await setListPage(b.dataset.list,Number(b.dataset.page))}
   else if(b.id==='search-button')await searchDogs();
   else if(b.id==='refresh-page'||b.id==='queue-refresh')await render();
   else if(b.id==='close-dialog'||b.id==='cancel-dialog')$('#dialog').close();
- }catch(e){b.disabled=false;notice(e.message,true)}
+ }catch(e){b.disabled=false;notice(e.message,true);if(b.dataset.jobAction)await render()}
 });
 document.addEventListener('change',async ev=>{
  const el=ev.target;
