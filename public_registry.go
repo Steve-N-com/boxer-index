@@ -53,6 +53,7 @@ var registryDirectory = []RegistryInfo{
 	{ID: cediaSource, Name: "CEDIA — exhibitions", URL: cediaOrigin, Capability: "Selected Boxer show catalogues: name/registration and parent evidence; permission required"},
 	{ID: afExhibitionSource, Name: "AFBoxer — historical exhibitions", URL: afOrigin+"/Expositions/expos.php", Capability: "Selected historical HTML catalogues: name/registration and parent evidence; permission required"},
 	{ID: sccExpoSource, Name: "SCC Expo — electronic catalogues", URL: sccExpoOrigin+"/fr-FR/Home/Catalog/", Capability: "Experimental Chromium selected public event catalogues and profiles; permission required"},
+	{ID:wdSource, Name:"Working-Dog", URL:wdOrigin, Capability:"Experimental Chromium name/studbook search, direct parents and explicitly listed offspring; permission required; live interface unverified"},
 }
 
 type PublicRegistry struct {
@@ -127,6 +128,9 @@ func configureRegistries(db *sql.DB, pacing sourcePacing, value string) ([]*Publ
 		case sccExpoSource:
 			if os.Getenv("SCC_EXPO_AUTHORISED")!="true" {return nil,nil,errors.New("SCC Expo automated retrieval requires permission; set SCC_EXPO_AUTHORISED=true only after obtaining it")}
 			index,origin,gateID,catalogueEnv=18,sccExpoOrigin,14,"SCC_EXPO_CATALOGUES"
+		case wdSource:
+			if os.Getenv("WORKING_DOG_AUTHORISED")!="true"{return nil,nil,errors.New("Working-Dog automated retrieval requires permission; set WORKING_DOG_AUTHORISED=true only after obtaining it")}
+			index,origin,gateID=19,wdOrigin,15
 		default:
 			return nil, nil, fmt.Errorf("unsupported PUBLIC_REGISTRIES entry %q", id)
 		}
@@ -510,6 +514,7 @@ func (s *PublicRegistry) lookup(ctx context.Context, d Dog, ids map[string]map[s
 		return s.afLookup(ctx, d, ids, children)
 	}
 	switch s.Info.ID {
+	case wdSource:return s.wdLookup(ctx,d,ids,children)
 	case cediaSource,afExhibitionSource,sccExpoSource:return s.exhibitionLookup(ctx,d,ids,children)
 	case ibcSource:return s.ibcLookup(ctx,d,ids,children)
 	case munichSource:return s.munichLookup(ctx,d,ids,children)

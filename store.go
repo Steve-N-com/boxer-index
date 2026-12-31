@@ -84,7 +84,13 @@ func resolve(ctx context.Context, tx *sql.Tx, source string, r Ref, preferred in
 		}
 	}
 	if source != "" && r.ID != "" {
-		ids, e := idsFor(ctx, tx, "SELECT dog_id FROM observations WHERE source=$1 AND source_id=$2", source, r.ID)
+		var ids []int64
+		var e error
+		if source==wdSource && wdStableID(r.ID)!="" {
+			ids,e=idsFor(ctx,tx,"SELECT DISTINCT dog_id FROM observations WHERE source=$1 AND split_part(source_id,'/',1)=$2",source,wdStableID(r.ID))
+		}else{
+			ids,e=idsFor(ctx,tx,"SELECT dog_id FROM observations WHERE source=$1 AND source_id=$2",source,r.ID)
+		}
 		if e != nil {
 			return 0, e
 		}

@@ -135,7 +135,7 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		switch source {
 		case dutchSource, pedigreeOnlineSource, cdfSource, councilSource:
 			budget = 100 * time.Second
-		case sccSource, afSource, munichSource, northernSource, ibcSource, cediaSource, afExhibitionSource, sccExpoSource:
+		case sccSource, afSource, munichSource, northernSource, ibcSource, cediaSource, afExhibitionSource, sccExpoSource, wdSource:
 			budget = 180 * time.Second
 		}
 		// Reserve time to persist results before the job lease expires.

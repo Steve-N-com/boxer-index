@@ -128,7 +128,13 @@ func explanations(reason string) string {
 // if either points at another dog, no field decision may override that fact.
 func reviewAnchor(ctx context.Context,q querier,dog int64, source string,r Ref) (bool,error) {
  if source=="" || r.ID=="" {return false,nil}
- ids,e:=idsFor(ctx,q,`SELECT dog_id FROM observations WHERE source=$1 AND source_id=$2 UNION SELECT dog_id FROM registrations WHERE registry=$3 AND number=$4 AND $3<>'' AND $4<>''`,source,r.ID,normalize(r.Registry),normalize(r.Registration))
+ var ids []int64
+ var e error
+ if source==wdSource&&wdStableID(r.ID)!=""{
+  ids,e=idsFor(ctx,q,`SELECT dog_id FROM observations WHERE source=$1 AND split_part(source_id,'/',1)=$2 UNION SELECT dog_id FROM registrations WHERE registry=$3 AND number=$4 AND $3<>'' AND $4<>''`,source,wdStableID(r.ID),normalize(r.Registry),normalize(r.Registration))
+ }else{
+  ids,e=idsFor(ctx,q,`SELECT dog_id FROM observations WHERE source=$1 AND source_id=$2 UNION SELECT dog_id FROM registrations WHERE registry=$3 AND number=$4 AND $3<>'' AND $4<>''`,source,r.ID,normalize(r.Registry),normalize(r.Registration))
+ }
  return len(ids)==1 && ids[0]==dog,e
 }
 func evidenceFor(ctx context.Context,q querier,source,sid string,r Record) (reviewEvidence,error) {
