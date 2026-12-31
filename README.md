@@ -420,8 +420,15 @@ Use the full-screen button at the bottom right to fill the browser window
 while keeping the graph controls and current zoom. Click it again or press
 Escape to restore the normal view; leaving the visualization also restores
 the normal layout.
-Hover/focus a card to highlight direct connections. Click the dog name for
-details or its center icon to make it the selected dog. The URL retains
+Hover/focus a card to highlight direct connections by default. Enable
+**Highlight path to selected dog** in the graph toolbar to highlight all
+displayed dogs and edges along every directed lineage between the hovered
+dog and the selected dog, for ancestors as well as descendants. Unrelated
+branches are dimmed; hovering the selected dog itself highlights only that
+dog. The option remains available in full-screen mode and is retained
+when re-centering or updating the graph during the current page session.
+Click the dog name for details or its center icon to make it the selected
+dog. The URL retains
 generation settings. A graph with more than 1,500 dogs is rejected with a
 message to reduce the generation limits (no silent truncation).
 

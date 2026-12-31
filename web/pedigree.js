@@ -2,7 +2,7 @@
 
 const pedigree=(()=>{
  const CARD_W=224,CARD_H=100,COL_GAP=38,ROW_GAP=86,MARGIN=60;
- let selectedUp=3,selectedDown=2,cleanup=null;
+ let selectedUp=3,selectedDown=2,highlightPath=false,cleanup=null;
 
  // A layered DAG, not a binary tree. A dog has one node regardless of how
  // many paths reach it. Longest in-view paths determine vertical placement
@@ -84,6 +84,40 @@ const pedigree=(()=>{
   return e.multiGeneration?[8/zoom,5/zoom]:[];
  }
 
+ // In path mode, use directed pedigree links only. Intersect the dogs
+ // reachable from the start with those that can reach the end to include
+ // every connecting lineage without enumerating exponentially many paths.
+ function highlightGraph(graph,id,pathMode=false){
+  const nodes=new Set(),edges=new Set();
+  if(id===null||!graph.nodes.has(id))return {nodes,edges};
+  nodes.add(id);
+  if(!pathMode){
+   for(const e of graph.paths)if(e.parent_id===id||e.child_id===id){
+    edges.add(e);nodes.add(e.parent_id);nodes.add(e.child_id);
+   }
+   return {nodes,edges};
+  }
+  const root=graph.root.id;
+  if(id===root)return {nodes,edges};
+  const children=new Map(),parents=new Map();
+  for(const key of graph.nodes.keys()){children.set(key,[]);parents.set(key,[])}
+  for(const e of graph.paths){children.get(e.parent_id).push(e.child_id);parents.get(e.child_id).push(e.parent_id)}
+  function reachable(start,links){
+   const seen=new Set([start]),queue=[start];
+   for(let i=0;i<queue.length;i++)for(const next of links.get(queue[i])){
+    if(!seen.has(next)){seen.add(next);queue.push(next)}
+   }
+   return seen;
+  }
+  const descendants=reachable(root,children);
+  const forwards=descendants.has(id)?descendants:reachable(id,children);
+  const backwards=reachable(descendants.has(id)?id:root,parents);
+  for(const e of graph.paths)if(forwards.has(e.parent_id)&&backwards.has(e.child_id)){
+   edges.add(e);nodes.add(e.parent_id);nodes.add(e.child_id);
+  }
+  return {nodes,edges};
+ }
+
  function parse(hash){
   const [route,query='']=hash.split('?');
   const raw=route.split('/')[1]||'',id=Number(raw);
@@ -120,6 +154,10 @@ const pedigree=(()=>{
    const item=makeEl('span','pedigree-legend-item');item.append(makeEl('i',cls),document.createTextNode(label));legend.append(item);
   }
   const tools=makeEl('div','actions');
+  const highlightOption=makeEl('label','check');
+  const highlightInput=makeEl('input');highlightInput.type='checkbox';highlightInput.id='pedigree-highlight-path';highlightInput.checked=highlightPath;
+  highlightOption.append(highlightInput,document.createTextNode('Highlight path to selected dog'));
+  tools.append(highlightOption);
   const zoomLabel=makeEl('span','help');
   const button=(label,action)=>{const b=makeEl('button','secondary',label);b.type='button';b.addEventListener('click',action);tools.append(b);return b};
   controls.append(legend,tools);
@@ -133,6 +171,7 @@ const pedigree=(()=>{
   stage.append(layer);viewport.append(stage);frame.append(canvas,viewport);
   const cards=new Map();
   let active=null,scale=1,raf=0,stopped=false,drag=null,originX=0,originY=0;
+  let highlightedEdges=new Set();
   let fullscreen=false,pageScroll=null,inertElements=[];
   function alignStage(){
    originX=Math.max(0,Math.floor((viewport.clientWidth-Math.ceil(graph.width*scale))/2));
@@ -159,17 +198,19 @@ const pedigree=(()=>{
     ctx.stroke();ctx.setLineDash([]);
     const arrow=8/Math.max(scale,.5);ctx.beginPath();ctx.moveTo(e.to.x,e.to.y);ctx.lineTo(e.to.x-arrow*.65,e.to.y-arrow);ctx.lineTo(e.to.x+arrow*.65,e.to.y-arrow);ctx.closePath();ctx.fill();
    }
-   for(const e of graph.paths)if(e.parent_id!==active&&e.child_id!==active)edge(e,false);
-   if(active!==null)for(const e of graph.paths)if(e.parent_id===active||e.child_id===active)edge(e,true);
+   for(const e of graph.paths)if(!highlightedEdges.has(e))edge(e,false);
+   for(const e of highlightedEdges)edge(e,true);
    ctx.globalAlpha=1;
   }
   function schedule(){if(!stopped&&!raf)raf=window.requestAnimationFrame(paint)}
   function highlight(id){
-   active=id;const related=new Set(id===null?[]:[id]);
-   if(id!==null)for(const e of graph.paths){if(e.parent_id===id)related.add(e.child_id);if(e.child_id===id)related.add(e.parent_id)}
-   for(const [key,card] of cards)card.classList.toggle('pedigree-dimmed',id!==null&&!related.has(key));
+   active=id;
+   const related=highlightGraph(graph,id,highlightPath);
+   highlightedEdges=related.edges;
+   for(const [key,card] of cards)card.classList.toggle('pedigree-dimmed',id!==null&&!related.nodes.has(key));
    schedule();
   }
+  highlightInput.addEventListener('change',()=>{highlightPath=highlightInput.checked;highlight(active)});
   for(const n of graph.nodes.values()){
    const isRoot=n.id===root.id,card=makeEl('div','pedigree-node'+(isRoot?' selected':''));
    card.style.left=n.x+'px';card.style.top=n.y+'px';card.style.width=CARD_W+'px';card.style.height=CARD_H+'px';
@@ -255,7 +296,7 @@ const pedigree=(()=>{
   });
   viewport.addEventListener('pointermove',ev=>{if(drag){viewport.scrollLeft=drag.left+drag.x-ev.clientX;viewport.scrollTop=drag.top+drag.y-ev.clientY}});
   for(const event of ['pointerup','pointercancel','lostpointercapture'])viewport.addEventListener(event,()=>{drag=null;viewport.classList.remove('dragging')});
-  container.replaceChildren(controls,frame,makeEl('p','help','Scroll or drag the background to pan. Select a dog name for details; use ◎ to center the graph on that dog. Hover or focus a dog to highlight its direct connections. Use the bottom-right button to expand or restore the visualization.'));
+  container.replaceChildren(controls,frame,makeEl('p','help','Scroll or drag the background to pan. Select a dog name for details; use ◎ to center the graph on that dog. Hover or focus a dog to highlight its direct connections, or enable path highlighting to trace every lineage connecting it to the selected dog. Use the bottom-right button to expand or restore the visualization.'));
   const observer=new ResizeObserver(schedule);observer.observe(viewport);
   const initial=Math.min(1,(viewport.clientWidth-12)/graph.width,(viewport.clientHeight-12)/graph.height);
   if(initial>=.65)fit();else setZoom(.85,{x:root.x+CARD_W/2,y:root.y+CARD_H/2});
@@ -311,5 +352,5 @@ const pedigree=(()=>{
   }catch(e){if(token===viewToken)$('#pedigree-graph-result').textContent=e.message}
  }
  function dispose(){if(cleanup){cleanup();cleanup=null}}
- return {layoutGraph,edgeDash,page,mount,dispose,href};
+ return {layoutGraph,edgeDash,highlightGraph,page,mount,dispose,href};
 })();
