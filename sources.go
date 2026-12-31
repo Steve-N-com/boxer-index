@@ -283,6 +283,8 @@ func matches(d Dog, r Ref, source string, ids map[string]map[string]bool) bool {
 	if r.ID != "" && ids[source][r.ID] {
 		return true
 	}
+	// Working-Dog numeric IDs are stable across slug and secondary-registration observations.
+	if source==wdSource&&wdAnchor(r.ID,ids[source]){return true}
 	// Both UK clubs publish the same linked Northern show-dog ID.
 	if other:=ukOtherSource(source);other!=""&&strings.HasPrefix(r.ID,"dog:")&&ids[other][r.ID]&&sameName(d,r){return true}
 	if source == "boxeren" && boxerenAliasMatch(d, r) { return true }
@@ -323,6 +325,20 @@ func exactCandidates(d Dog, records []Sourced, ids map[string]map[string]bool) (
 				if sharedUKProfile(a,w){selected=append(selected,w);break}
 			}
 		}
+		// Working-Dog's second studbook observation is explicitly tied
+		// to the same numeric profile, including when a known registration
+		// anchored the first observation despite a spelling discrepancy.
+		selectedKeys:=map[string]bool{}
+		for _,a:=range selected{selectedKeys[a.Source+"\x00"+a.Record.ID]=true}
+		for _,w:=range records{
+			key:=w.Source+"\x00"+w.Record.ID
+			if w.Source!=wdSource||selectedKeys[key]||!compatible(d,w.Record.Ref){continue}
+			for _,a:=range selected{
+				if wdSharedProfile(a,w){
+					selected=append(selected,w);selectedKeys[key]=true;break
+				}
+			}
+		}
 		return selected, contradiction
 	}
 	// A name-only seed can resolve a unique candidate, or multiple records
@@ -336,7 +352,7 @@ func exactCandidates(d Dog, records []Sourced, ids map[string]map[string]bool) (
 			for i := range weak {
 				for k := i + 1; k < len(weak); k++ {
 					a, b := weak[i].Record.Ref, weak[k].Record.Ref
-					if !refsAgree(a, b) && !sharedUKProfile(weak[i],weak[k]) {
+					if !refsAgree(a, b) && !sharedUKProfile(weak[i],weak[k]) && !wdSharedProfile(weak[i],weak[k]) {
 						return nil, true
 					}
 				}
