@@ -37,11 +37,21 @@
 .pedigree-legend{display:flex;gap:16px;flex-wrap:wrap;color:var(--muted);font-size:12px}
 .pedigree-legend-item{display:flex;gap:6px;align-items:center}
 .pedigree-legend i{width:24px;border-top:2px solid #47799c}
-.pedigree-legend i.dam{border-top:2px dashed #a85632}
+.pedigree-legend i.dam{border-top:2px solid #a85632}
+.pedigree-legend i.multi-generation{border-top:2px dashed var(--muted)}
 .pedigree-legend i.selected{width:12px;height:12px;border:2px solid var(--accent);border-radius:3px;background:#fff0e7}
 .pedigree-frame{position:relative;background:#f7f8f5;border:1px solid var(--border);border-radius:10px;overflow:hidden}
 .pedigree-edges{position:absolute;top:0;left:0;pointer-events:none}
 .pedigree-viewport{position:relative;height:min(70vh,780px);min-height:320px;overflow:auto;overscroll-behavior:contain;cursor:grab}
+/* Window-sized graph, without invoking browser/OS fullscreen. The same
+   controls and graph remain mounted; the frame fills all remaining space. */
+body.pedigree-fullscreen-active{overflow:hidden}
+.pedigree-fullscreen{position:fixed;inset:0;z-index:1000;display:flex;flex-direction:column;min-width:0;min-height:0;padding:12px;background:var(--surface)}
+.pedigree-fullscreen>.pedigree-controls{margin:0 0 10px;flex-shrink:0}
+.pedigree-fullscreen>.pedigree-frame{flex:1;min-height:0}
+.pedigree-fullscreen>.pedigree-frame>.pedigree-viewport{height:100%;min-height:0}
+.pedigree-fullscreen>p.help{display:none}
+.pedigree-fullscreen-button{position:absolute;z-index:2;right:18px;bottom:18px;width:42px;height:42px;padding:0;display:grid;place-items:center;box-shadow:0 2px 6px #26362d22}
 .pedigree-viewport.dragging{cursor:grabbing;user-select:none}
 .pedigree-stage{position:relative;overflow:hidden}
 .pedigree-layer{position:absolute;top:0;left:0;transform-origin:top left}

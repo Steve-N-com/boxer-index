@@ -7,6 +7,7 @@ const src = fs.readFileSync(path.join(__dirname,'../web/pedigree.js'),'utf8');
 const context = vm.createContext({URLSearchParams});
 vm.runInContext(src,context);
 const layout = vm.runInContext('pedigree.layoutGraph',context);
+const dash = vm.runInContext('pedigree.edgeDash',context);
 const fixture = {
   root_id:1,
   nodes:[
@@ -35,6 +36,7 @@ test('shared dogs appear exactly once and every connection points down',()=>{
   for(const e of graph.paths){
     assert.ok(graph.nodes.get(e.parent_id).rank<graph.nodes.get(e.child_id).rank);
     assert.ok(e.from.y<e.to.y);
+    assert.equal(e.multiGeneration,graph.nodes.get(e.child_id).rank-graph.nodes.get(e.parent_id).rank>1);
     // Both adjacent and multi-generation links share the same Bézier
     // geometry, with vertical tangents and no orthogonal detours.
     assert.equal(e.control1.x,e.from.x);
@@ -61,4 +63,24 @@ test('cycles fail clearly rather than repeating dogs',()=>{
 });
 test('generation selections are included in re-centered links',()=>{
   assert.equal(vm.runInContext('pedigree.href(14,0,9)',context),'#pedigree/14?up=0&down=9');
+});
+
+test('both parent roles are solid for adjacent rows and dashed across multiple generations',()=>{
+  // The same collapsed DAG is tested with both possible parent roles
+  // on the long direct link. Rank, not ancestry depth or sex, sets style.
+  for(const role of ['sire','dam']){
+    const graph=layout({
+      root_id:1,
+      nodes:[{id:1,name:'Selected'},{id:2,name:'Shared parent',ancestor_depth:1},{id:3,name:'Other parent',ancestor_depth:1}],
+      edges:[{parent_id:2,child_id:1,role},{parent_id:2,child_id:3,role},{parent_id:3,child_id:1,role:role==='sire'?'dam':'sire'}]
+    });
+    const long=graph.paths.find(e=>e.parent_id===2&&e.child_id===1);
+    const short=graph.paths.find(e=>e.parent_id===2&&e.child_id===3);
+    assert.equal(long.multiGeneration,true);
+    assert.equal(short.multiGeneration,false);
+    assert.deepEqual(Array.from(dash(long)),[8,5]);
+    assert.deepEqual(Array.from(dash(short)),[]);
+    assert.deepEqual(Array.from(dash(long,2)),[4,2.5]);
+    assert.deepEqual(Array.from(dash(short,.5)),[]);
+  }
 });

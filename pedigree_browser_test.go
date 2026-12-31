@@ -52,6 +52,17 @@ func TestPedigreeGraphBrowserRenderedUI(t *testing.T) {
 	if e!=nil{t.Fatal(e)}
 	defer b.close()
 	if e=b.call(ctx,b.session,"Emulation.setDeviceMetricsOverride",map[string]any{"width":1280,"height":900,"deviceScaleFactor":1,"mobile":false},nil);e!=nil{t.Fatal(e)}
+	// Inspect actual canvas strokes, not merely the graph's computed
+	// rank metadata. The test hook runs before the app scripts.
+	if e=b.call(ctx,b.session,"Page.addScriptToEvaluateOnNewDocument",map[string]string{"source":`(()=>{
+		window.__pedigreeStrokes=[];
+		const stroke=CanvasRenderingContext2D.prototype.stroke;
+		CanvasRenderingContext2D.prototype.stroke=function(...args){
+			if(this.canvas.classList.contains('pedigree-edges')&&window.__pedigreeStrokes.length<128)
+				window.__pedigreeStrokes.push({color:this.strokeStyle,dash:this.getLineDash()});
+			return stroke.apply(this,args);
+		};
+	})()`},nil);e!=nil{t.Fatal(e)}
 	if e=b.call(ctx,b.session,"Page.navigate",map[string]string{"url":server.URL+"/#pedigree/1?up=2&down=1"},nil);e!=nil{t.Fatal(e)}
 	// Confirm that all four real cards appear, the shared sire is only once,
 	// layout coordinates apply despite CSP, and the canvas paints connections.
@@ -62,12 +73,41 @@ func TestPedigreeGraphBrowserRenderedUI(t *testing.T) {
 		return ready,err
 	})
 	if e!=nil{t.Fatalf("pedigree graph did not render: %v",e)}
+	var lineStyles bool
+	e=b.evaluate(ctx,`(()=>{const strokes=window.__pedigreeStrokes||[];return strokes.some(x=>x.color==='#47799c'&&x.dash.length===2)&&strokes.some(x=>x.color==='#47799c'&&!x.dash.length)&&strokes.some(x=>x.color==='#a85632'&&!x.dash.length)&&getComputedStyle(document.querySelector('.pedigree-legend i.dam')).borderTopStyle==='solid'&&getComputedStyle(document.querySelector('.pedigree-legend i.multi-generation')).borderTopStyle==='dashed'})()`,&lineStyles)
+	if e!=nil||!lineStyles{t.Fatalf("pedigree canvas line styles did not distinguish generation gaps: %v",e)}
+
+	var clicked bool
+	e=b.evaluate(ctx,`(()=>{const button=document.querySelector('.pedigree-fullscreen-button'),viewport=document.querySelector('.pedigree-viewport');window.__normalGraph={width:viewport.clientWidth,height:viewport.clientHeight,zoom:document.querySelector('.pedigree-controls .actions .help').textContent};button.click();return true})()`,&clicked)
+	if e!=nil||!clicked{t.Fatalf("fullscreen button click failed: %v",e)}
+	e=b.wait(ctx,func()(bool,error){
+		var ready bool
+		err:=b.evaluate(ctx,`(()=>{const container=document.querySelector('#pedigree-graph-result'),viewport=document.querySelector('.pedigree-viewport'),canvas=document.querySelector('.pedigree-edges'),button=document.querySelector('.pedigree-fullscreen-button'),frame=document.querySelector('.pedigree-frame').getBoundingClientRect(),r=container.getBoundingClientRect(),b=button.getBoundingClientRect(),normal=window.__normalGraph;return container.classList.contains('pedigree-fullscreen')&&r.left===0&&r.top===0&&Math.abs(r.width-innerWidth)<2&&Math.abs(r.height-innerHeight)<2&&viewport.clientWidth>normal.width&&viewport.clientHeight>normal.height&&canvas.width===viewport.clientWidth&&canvas.height===viewport.clientHeight&&button.getAttribute('aria-pressed')==='true'&&button.getAttribute('aria-label')==='Exit full screen'&&b.right<=frame.right&&b.bottom<=frame.bottom&&frame.right-b.right<64&&frame.bottom-b.bottom<64&&document.body.classList.contains('pedigree-fullscreen-active')&&document.querySelector('.sidebar').inert&&document.querySelector('.pedigree-controls .actions .help').textContent===normal.zoom&&document.querySelectorAll('.pedigree-node').length===4})()`,&ready)
+		if transientCDPContext(err){return false,nil};return ready,err
+	})
+	if e!=nil{t.Fatalf("pedigree did not fill browser window: %v",e)}
+	e=b.evaluate(ctx,`(()=>{document.querySelector('.pedigree-fullscreen-button').click();return true})()`,&clicked)
+	if e!=nil||!clicked{t.Fatalf("exit fullscreen click failed: %v",e)}
+	normalView:=func()(bool,error){
+		var ready bool
+		err:=b.evaluate(ctx,`(()=>{const c=document.querySelector('#pedigree-graph-result'),v=document.querySelector('.pedigree-viewport'),canvas=document.querySelector('.pedigree-edges'),b=document.querySelector('.pedigree-fullscreen-button'),normal=window.__normalGraph;return !c.classList.contains('pedigree-fullscreen')&&!document.body.classList.contains('pedigree-fullscreen-active')&&!document.querySelector('.sidebar').inert&&b.getAttribute('aria-pressed')==='false'&&b.getAttribute('aria-label')==='Enter full screen'&&v.clientWidth===normal.width&&v.clientHeight===normal.height&&canvas.width===v.clientWidth&&canvas.height===v.clientHeight&&document.querySelector('.pedigree-controls .actions .help').textContent===normal.zoom})()`,&ready)
+		if transientCDPContext(err){return false,nil};return ready,err
+	}
+	if e=b.wait(ctx,normalView);e!=nil{t.Fatalf("pedigree did not restore normal view: %v",e)}
+	e=b.evaluate(ctx,`(()=>{document.querySelector('.pedigree-fullscreen-button').click();document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));return true})()`,&clicked)
+	if e!=nil||!clicked{t.Fatalf("fullscreen Escape failed: %v",e)}
+	if e=b.wait(ctx,normalView);e!=nil{t.Fatalf("Escape did not restore normal view: %v",e)}
+	// Navigating away while expanded must also release body scroll lock
+	// and inert state; the re-rendered graph starts in normal mode.
+	e=b.evaluate(ctx,`(()=>{document.querySelector('.pedigree-fullscreen-button').click();return true})()`,&clicked)
+	if e!=nil||!clicked{t.Fatalf("re-enter fullscreen failed: %v",e)}
+
 	var submitted bool
 	e=b.evaluate(ctx,`(()=>{document.querySelector('#pedigree-up').value='0';document.querySelector('#pedigree-down').value='0';document.querySelector('#pedigree-generation-form').requestSubmit();return true})()`,&submitted)
 	if e!=nil||!submitted{t.Fatalf("generation controls failed: %v",e)}
 	e=b.wait(ctx,func()(bool,error){
 		var ready bool
-		err:=b.evaluate(ctx,`location.hash==='#pedigree/1?up=0&down=0'&&document.querySelectorAll('.pedigree-node').length===1&&!!document.querySelector('.pedigree-node.selected')`,&ready)
+		err:=b.evaluate(ctx,`location.hash==='#pedigree/1?up=0&down=0'&&document.querySelectorAll('.pedigree-node').length===1&&!!document.querySelector('.pedigree-node.selected')&&!document.querySelector('#pedigree-graph-result').classList.contains('pedigree-fullscreen')&&!document.body.classList.contains('pedigree-fullscreen-active')&&!document.querySelector('.sidebar').inert`,&ready)
 		if transientCDPContext(err){return false,nil}
 		return ready,err
 	})

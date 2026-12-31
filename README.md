@@ -411,9 +411,15 @@ additional source requests. Every canonical dog is displayed once, with all
 known sire and dam links between displayed dogs. Same-name dogs with distinct
 canonical IDs remain separate. The displayed generation distance is the
 shortest path from the selected dog; shared ancestors may be positioned
-higher to keep all parent-to-child arrows flowing downwards.
+higher to keep all parent-to-child arrows flowing downwards. Sire links are
+blue and dam links are rust-coloured; adjacent-generation connections are
+solid, and connections spanning multiple displayed rows are dashed.
 
 Scroll or drag to pan, zoom in/out, fit the graph, or center the selected dog.
+Use the full-screen button at the bottom right to fill the browser window
+while keeping the graph controls and current zoom. Click it again or press
+Escape to restore the normal view; leaving the visualization also restores
+the normal layout.
 Hover/focus a card to highlight direct connections. Click the dog name for
 details or its center icon to make it the selected dog. The URL retains
 generation settings. A graph with more than 1,500 dogs is rejected with a
