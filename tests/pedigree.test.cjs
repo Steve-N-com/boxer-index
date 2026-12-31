@@ -8,6 +8,7 @@ const context = vm.createContext({URLSearchParams});
 vm.runInContext(src,context);
 const layout = vm.runInContext('pedigree.layoutGraph',context);
 const dash = vm.runInContext('pedigree.edgeDash',context);
+const highlight = vm.runInContext('pedigree.highlightGraph',context);
 const fixture = {
   root_id:1,
   nodes:[
@@ -63,6 +64,39 @@ test('cycles fail clearly rather than repeating dogs',()=>{
 });
 test('generation selections are included in re-centered links',()=>{
   assert.equal(vm.runInContext('pedigree.href(14,0,9)',context),'#pedigree/14?up=0&down=9');
+});
+
+function assertHighlight(graph,id,pathMode,expectedNodes,expectedEdges){
+  const result=highlight(graph,id,pathMode);
+  assert.deepEqual([...result.nodes].sort((a,b)=>a-b),expectedNodes);
+  assert.deepEqual([...result.edges].map(e=>[e.parent_id,e.child_id].join('>')).sort(),expectedEdges.sort());
+}
+test('default highlight includes only direct parents and children',()=>{
+  const graph=layout(fixture);
+  assertHighlight(graph,4,false,[2,4,5],['4>2','4>5']);
+  assertHighlight(graph,7,false,[1,7,9,10],['1>7','7>9','7>10']);
+});
+test('ancestor path highlight includes every lineage, excluding side branches',()=>{
+  const graph=layout(fixture);
+  assertHighlight(graph,4,true,[1,2,3,4,5],['4>2','4>5','2>1','2>3','5>3','3>1']);
+  assertHighlight(graph,3,true,[1,3],['3>1']);
+});
+test('descendant path highlight includes every lineage, excluding side branches',()=>{
+  const graph=layout(fixture);
+  assertHighlight(graph,9,true,[1,7,8,9],['1>7','1>8','7>9','8>9']);
+  assertHighlight(graph,7,true,[1,7],['1>7']);
+});
+test('path highlight excludes connections that bypass the selected dog',()=>{
+  const graph=layout({...fixture,edges:[...fixture.edges,{parent_id:2,child_id:7,role:'sire'}]});
+  assertHighlight(graph,4,true,[1,2,3,4,5],['4>2','4>5','2>1','2>3','5>3','3>1']);
+  assertHighlight(graph,9,true,[1,7,8,9],['1>7','1>8','7>9','8>9']);
+});
+test('path highlight handles the selected dog, disconnected dogs and clearing',()=>{
+  const graph=layout({...fixture,nodes:[...fixture.nodes,{id:11,name:'Disconnected',ancestor_depth:1}]});
+  assertHighlight(graph,1,true,[1],[]);
+  assertHighlight(graph,11,true,[11],[]);
+  assertHighlight(graph,null,true,[],[]);
+  assertHighlight(graph,999,true,[],[]);
 });
 
 test('both parent roles are solid for adjacent rows and dashed across multiple generations',()=>{

@@ -33,8 +33,8 @@ func TestPedigreeGraphBrowserRenderedUI(t *testing.T) {
 		case "/api/dogs/1/pedigree":
 			g:=pedigreeGraph{RootID:1,Nodes:[]graphNode{root},Edges:[]graphEdge{}}
 			if r.URL.Query().Get("up")!="0" {
-				g.Nodes=append(g.Nodes,graphNode{Dog:Dog{ID:2,Name:"Shared sire"},AncestorDepth:1},graphNode{Dog:Dog{ID:3,Name:"Dam"},AncestorDepth:1})
-				g.Edges=append(g.Edges,graphEdge{2,1,"sire"},graphEdge{3,1,"dam"},graphEdge{2,3,"sire"})
+				g.Nodes=append(g.Nodes,graphNode{Dog:Dog{ID:2,Name:"Shared sire"},AncestorDepth:1},graphNode{Dog:Dog{ID:3,Name:"Dam"},AncestorDepth:1},graphNode{Dog:Dog{ID:5,Name:"Grandparent"},AncestorDepth:2})
+				g.Edges=append(g.Edges,graphEdge{2,1,"sire"},graphEdge{3,1,"dam"},graphEdge{2,3,"sire"},graphEdge{5,2,"dam"})
 			}
 			if r.URL.Query().Get("down")!="0" {
 				g.Nodes=append(g.Nodes,graphNode{Dog:Dog{ID:4,Name:"Offspring"},OffspringDepth:1})
@@ -59,16 +59,16 @@ func TestPedigreeGraphBrowserRenderedUI(t *testing.T) {
 		const stroke=CanvasRenderingContext2D.prototype.stroke;
 		CanvasRenderingContext2D.prototype.stroke=function(...args){
 			if(this.canvas.classList.contains('pedigree-edges')&&window.__pedigreeStrokes.length<128)
-				window.__pedigreeStrokes.push({color:this.strokeStyle,dash:this.getLineDash()});
+				window.__pedigreeStrokes.push({color:this.strokeStyle,dash:this.getLineDash(),alpha:this.globalAlpha,width:this.lineWidth});
 			return stroke.apply(this,args);
 		};
 	})()`},nil);e!=nil{t.Fatal(e)}
 	if e=b.call(ctx,b.session,"Page.navigate",map[string]string{"url":server.URL+"/#pedigree/1?up=2&down=1"},nil);e!=nil{t.Fatal(e)}
-	// Confirm that all four real cards appear, the shared sire is only once,
+	// Confirm that all five real cards appear, the shared sire is only once,
 	// layout coordinates apply despite CSP, and the canvas paints connections.
 	e=b.wait(ctx,func()(bool,error){
 		var ready bool
-		err:=b.evaluate(ctx,`(()=>{const cards=[...document.querySelectorAll('.pedigree-node')],canvas=document.querySelector('.pedigree-edges');if(cards.length!==4||!canvas||!canvas.width||!canvas.height)return false;const sire=cards.filter(x=>x.querySelector('.pedigree-name')?.textContent==='Shared sire');const root=document.querySelector('.pedigree-node.selected');return sire.length===1&&parseFloat(sire[0].style.top)<parseFloat(root.style.top)&&canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data.some((n,i)=>i%4===3&&n>0)})()`,&ready)
+		err:=b.evaluate(ctx,`(()=>{const cards=[...document.querySelectorAll('.pedigree-node')],canvas=document.querySelector('.pedigree-edges');if(cards.length!==5||!canvas||!canvas.width||!canvas.height)return false;const sire=cards.filter(x=>x.querySelector('.pedigree-name')?.textContent==='Shared sire');const root=document.querySelector('.pedigree-node.selected');return sire.length===1&&parseFloat(sire[0].style.top)<parseFloat(root.style.top)&&canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data.some((n,i)=>i%4===3&&n>0)})()`,&ready)
 		if transientCDPContext(err){return false,nil}
 		return ready,err
 	})
@@ -77,12 +77,38 @@ func TestPedigreeGraphBrowserRenderedUI(t *testing.T) {
 	e=b.evaluate(ctx,`(()=>{const strokes=window.__pedigreeStrokes||[];return strokes.some(x=>x.color==='#47799c'&&x.dash.length===2)&&strokes.some(x=>x.color==='#47799c'&&!x.dash.length)&&strokes.some(x=>x.color==='#a85632'&&!x.dash.length)&&getComputedStyle(document.querySelector('.pedigree-legend i.dam')).borderTopStyle==='solid'&&getComputedStyle(document.querySelector('.pedigree-legend i.multi-generation')).borderTopStyle==='dashed'})()`,&lineStyles)
 	if e!=nil||!lineStyles{t.Fatalf("pedigree canvas line styles did not distinguish generation gaps: %v",e)}
 
+
+	// Exercise the real control and hover handlers, checking both the
+	// visible cards and the highlighted (fully opaque) canvas connections.
+	checkHover:=func(action string, names string, edges int){
+		t.Helper()
+		var changed bool
+		err:=b.evaluate(ctx,`(()=>{const cards=[...document.querySelectorAll('.pedigree-node')],card=cards.find(x=>x.querySelector('.pedigree-name').textContent==='Grandparent'),toggle=document.querySelector('#pedigree-highlight-path');window.__pedigreeStrokes=[];`+action+`;return true})()`,&changed)
+		if err!=nil||!changed{t.Fatalf("hover action failed: %v",err)}
+		err=b.wait(ctx,func()(bool,error){
+			var ready bool
+			err:=b.evaluate(ctx,fmt.Sprintf(`(()=>{const names=[...document.querySelectorAll('.pedigree-node:not(.pedigree-dimmed) .pedigree-name')].map(x=>x.textContent).sort().join('|');const strokes=window.__pedigreeStrokes;return names===%q&&strokes.length>=5&&strokes.slice(-5).filter(x=>x.alpha===1).length===%d})()`,names,edges),&ready)
+			if transientCDPContext(err){return false,nil};return ready,err
+		})
+		if err!=nil{t.Fatalf("unexpected hover highlights (%s): %v",names,err)}
+	}
+	var defaultOff bool
+	e=b.evaluate(ctx,`document.querySelector('#pedigree-highlight-path').checked===false`,&defaultOff)
+	if e!=nil||!defaultOff{t.Fatalf("path checkbox was not off by default: %v",e)}
+	checkHover(`card.dispatchEvent(new PointerEvent('pointerenter'))`,"Grandparent|Shared sire",1)
+	checkHover(`toggle.click()`,"Dam|Example Boxer|Grandparent|Shared sire",4)
+	checkHover(`card.dispatchEvent(new PointerEvent('pointerleave'))`,"Dam|Example Boxer|Grandparent|Offspring|Shared sire",5)
+	checkHover(`card.querySelector('.pedigree-name').focus()`,"Dam|Example Boxer|Grandparent|Shared sire",4)
+	checkHover(`card.querySelector('.pedigree-name').blur()`,"Dam|Example Boxer|Grandparent|Offspring|Shared sire",5)
+	checkHover(`toggle.click();card.dispatchEvent(new PointerEvent('pointerenter'))`,"Grandparent|Shared sire",1)
+	checkHover(`toggle.click();card.dispatchEvent(new PointerEvent('pointerleave'))`,"Dam|Example Boxer|Grandparent|Offspring|Shared sire",5)
+
 	var clicked bool
 	e=b.evaluate(ctx,`(()=>{const button=document.querySelector('.pedigree-fullscreen-button'),viewport=document.querySelector('.pedigree-viewport');window.__normalGraph={width:viewport.clientWidth,height:viewport.clientHeight,zoom:document.querySelector('.pedigree-controls .actions .help').textContent};button.click();return true})()`,&clicked)
 	if e!=nil||!clicked{t.Fatalf("fullscreen button click failed: %v",e)}
 	e=b.wait(ctx,func()(bool,error){
 		var ready bool
-		err:=b.evaluate(ctx,`(()=>{const container=document.querySelector('#pedigree-graph-result'),viewport=document.querySelector('.pedigree-viewport'),canvas=document.querySelector('.pedigree-edges'),button=document.querySelector('.pedigree-fullscreen-button'),frame=document.querySelector('.pedigree-frame').getBoundingClientRect(),r=container.getBoundingClientRect(),b=button.getBoundingClientRect(),normal=window.__normalGraph;return container.classList.contains('pedigree-fullscreen')&&r.left===0&&r.top===0&&Math.abs(r.width-innerWidth)<2&&Math.abs(r.height-innerHeight)<2&&viewport.clientWidth>normal.width&&viewport.clientHeight>normal.height&&canvas.width===viewport.clientWidth&&canvas.height===viewport.clientHeight&&button.getAttribute('aria-pressed')==='true'&&button.getAttribute('aria-label')==='Exit full screen'&&b.right<=frame.right&&b.bottom<=frame.bottom&&frame.right-b.right<64&&frame.bottom-b.bottom<64&&document.body.classList.contains('pedigree-fullscreen-active')&&document.querySelector('.sidebar').inert&&document.querySelector('.pedigree-controls .actions .help').textContent===normal.zoom&&document.querySelectorAll('.pedigree-node').length===4})()`,&ready)
+		err:=b.evaluate(ctx,`(()=>{const container=document.querySelector('#pedigree-graph-result'),viewport=document.querySelector('.pedigree-viewport'),canvas=document.querySelector('.pedigree-edges'),button=document.querySelector('.pedigree-fullscreen-button'),frame=document.querySelector('.pedigree-frame').getBoundingClientRect(),r=container.getBoundingClientRect(),b=button.getBoundingClientRect(),normal=window.__normalGraph;return container.classList.contains('pedigree-fullscreen')&&r.left===0&&r.top===0&&Math.abs(r.width-innerWidth)<2&&Math.abs(r.height-innerHeight)<2&&viewport.clientWidth>normal.width&&viewport.clientHeight>normal.height&&canvas.width===viewport.clientWidth&&canvas.height===viewport.clientHeight&&button.getAttribute('aria-pressed')==='true'&&button.getAttribute('aria-label')==='Exit full screen'&&b.right<=frame.right&&b.bottom<=frame.bottom&&frame.right-b.right<64&&frame.bottom-b.bottom<64&&document.body.classList.contains('pedigree-fullscreen-active')&&document.querySelector('.sidebar').inert&&document.querySelector('.pedigree-controls .actions .help').textContent===normal.zoom&&document.querySelectorAll('.pedigree-node').length===5&&document.querySelector('#pedigree-highlight-path').checked})()`,&ready)
 		if transientCDPContext(err){return false,nil};return ready,err
 	})
 	if e!=nil{t.Fatalf("pedigree did not fill browser window: %v",e)}
@@ -107,7 +133,7 @@ func TestPedigreeGraphBrowserRenderedUI(t *testing.T) {
 	if e!=nil||!submitted{t.Fatalf("generation controls failed: %v",e)}
 	e=b.wait(ctx,func()(bool,error){
 		var ready bool
-		err:=b.evaluate(ctx,`location.hash==='#pedigree/1?up=0&down=0'&&document.querySelectorAll('.pedigree-node').length===1&&!!document.querySelector('.pedigree-node.selected')&&!document.querySelector('#pedigree-graph-result').classList.contains('pedigree-fullscreen')&&!document.body.classList.contains('pedigree-fullscreen-active')&&!document.querySelector('.sidebar').inert`,&ready)
+		err:=b.evaluate(ctx,`location.hash==='#pedigree/1?up=0&down=0'&&document.querySelectorAll('.pedigree-node').length===1&&!!document.querySelector('.pedigree-node.selected')&&document.querySelector('#pedigree-highlight-path').checked&&!document.querySelector('#pedigree-graph-result').classList.contains('pedigree-fullscreen')&&!document.body.classList.contains('pedigree-fullscreen-active')&&!document.querySelector('.sidebar').inert`,&ready)
 		if transientCDPContext(err){return false,nil}
 		return ready,err
 	})
