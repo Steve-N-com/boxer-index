@@ -249,6 +249,10 @@ func TestMultiRegistryOffspringIntegration(t *testing.T) {
 		case "/search.php":
 			if r.URL.Query().Get("name") == expanded {
 				w.Write([]byte(`<a class="search-result-card" href="hund.php?hid=1"><span class="search-result-name">`+expanded+`</span></a>`))
+			} else {
+				// A recognised empty result is a real HTML response, not an
+				// empty HTTP body (which is an interrupted/unreadable page).
+				w.Write([]byte(`<html><body>No matching dogs</body></html>`))
 			}
 		case "/hund.php": w.Write([]byte(boxeren))
 		case dutchDetails+"1": w.Write([]byte(dutch))
@@ -278,14 +282,14 @@ func TestMultiRegistryOffspringIntegration(t *testing.T) {
 	w.Connector.Gate = &sourceGate{DB:db,ID:1,Pacing:sourcePacing{time.Millisecond,time.Millisecond}}
 	_, err = db.Exec("UPDATE source_request_gate SET next_request_at=now()+interval '1 hour' WHERE id=1"); must(err)
 	j, err := w.claim(ctx); must(err); must(w.process(ctx,j))
+	var note string
+	must(db.QueryRow("SELECT error FROM jobs WHERE id=$1",j.ID).Scan(&note))
 	var count int
 	must(db.QueryRow("SELECT count(*) FROM dogs WHERE sire_id=$1",id).Scan(&count))
-	if count != 3 { t.Fatalf("expected 3 unique offspring from 3 sources, got %d",count) }
+	if count != 3 { t.Fatalf("expected 3 unique offspring from 3 sources, got %d: %s",count,note) }
 	must(db.QueryRow("SELECT count(DISTINCT source) FROM observations WHERE dog_id=$1",id).Scan(&count))
 	if count != 3 { t.Fatalf("expected all 3 root sources, got %d",count) }
 	must(db.QueryRow("SELECT count(DISTINCT o.source) FROM observations o JOIN dogs d ON d.id=o.dog_id WHERE d.name='Example Child' AND d.sire_id=$1",id).Scan(&count))
 	if count != 2 { t.Fatalf("shared child should have two sources, got %d",count) }
-	var note string
-	must(db.QueryRow("SELECT error FROM jobs WHERE id=$1",j.ID).Scan(&note))
 	if !strings.Contains(note,"4 offspring candidates; 3 linked offspring") { t.Fatalf("unexpected result: %s",note) }
 }
