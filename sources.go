@@ -284,6 +284,7 @@ func matches(d Dog, r Ref, source string, ids map[string]map[string]bool) bool {
 	}
 	// Both UK clubs publish the same linked Northern show-dog ID.
 	if other:=ukOtherSource(source);other!=""&&strings.HasPrefix(r.ID,"dog:")&&ids[other][r.ID]&&sameName(d,r){return true}
+	if source == "boxeren" && boxerenAliasMatch(d, r) { return true }
 	return identityMatch(d, r)
 }
 func sameName(d Dog, r Ref) bool { return normalize(d.Name) == normalize(r.Name) && compatible(d, r) }

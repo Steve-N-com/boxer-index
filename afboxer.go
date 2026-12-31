@@ -219,6 +219,10 @@ func afMerge(a, b Record) (Record, error) {
 	return a, nil
 }
 
+type afListingParseError struct { err error }
+func (e *afListingParseError) Error() string { return e.err.Error() }
+func (e *afListingParseError) Unwrap() error { return e.err }
+
 func (s *PublicRegistry) afPage(ctx context.Context, path string, q url.Values, studs bool) ([]Record, error) {
 	key := path
 	if len(q) > 0 { key += "?"+q.Encode() }
@@ -230,7 +234,7 @@ func (s *PublicRegistry) afPage(ctx context.Context, path string, q url.Values, 
 	if e != nil { return nil,e }
 	var records []Record
 	if studs { records,e=afStudRecords(doc,afOrigin+key) } else { records,e=afLitterRecords(doc,afOrigin+key) }
-	if e != nil { return nil,e }
+	if e != nil { return nil,&afListingParseError{err:e} }
 	if s.afCache == nil { s.afCache=map[string]afPage{} }
 	s.afCache[key]=afPage{records:records,until:time.Now().Add(15*time.Minute)}
 	return records,nil
@@ -318,6 +322,10 @@ func (s *PublicRegistry) afLookup(ctx context.Context,d Dog,ids map[string]map[s
 		records,e:=s.afPage(ctx,page.path,page.q,page.studs)
 		if e!=nil {
 			warnings=errors.Join(warnings,e)
+			// An unfamiliar listing layout is not a network cooldown.
+			// Other explicitly supported public listings may still work.
+			var parseErr *afListingParseError
+			if errors.As(e,&parseErr) {continue}
 			// No more network requests during a shared cooldown or denial.
 			break
 		}

@@ -35,7 +35,7 @@ type RegistryInfo struct {
 
 var registryDirectory = []RegistryInfo{
 	{ID: "boxeren", Name: "Boxeren.dk", URL: "https://database.boxeren.dk/search.php", Capability: "Name search, ancestors and offspring"},
-	{ID: "boxer-klubben", Name: "Boxer-klubben (Denmark)", URL: "https://www.boxer-klubben.dk/boxer/avlsdatabase/default.asp", Capability: "Registration lookup and ancestors"},
+	{ID: "boxer-klubben", Name: "Boxer-klubben (Denmark)", URL: "https://www.boxer-klubben.dk/boxer/avlsdatabase/default.asp", Capability: "Registration lookup, ancestors and linked offspring"},
 	{ID: "dutch-dog-data", Name: "Dutch Dog Data", URL: "https://www.dutchdogdata.nl/home", Capability: "Name and registration search, linked ancestors and listed offspring"},
 	{ID: "breed-archive", Name: "The Breed Archive", URL: "https://boxer.breedarchive.com/home/index", Capability: "Not enabled: terms prohibit bots"},
 	{ID: "pedigree-database", Name: "Pedigree Database", URL: "https://www.pedigreedatabase.com/boxer/search.html", Capability: "Not enabled: written permission required"},
@@ -346,6 +346,28 @@ func registrySex(s string) string {
 	}
 	return ""
 }
+// Dutch kennel names may use the abbreviation v.d. for van de. Treat
+// these spellings as a search hint, never a name-only identity anchor.
+var boxerenAbbreviation = regexp.MustCompile(`(?i)\bv\.\s*d\.\s*`)
+var boxerenExpanded = regexp.MustCompile(`(?i)\bvan\s+de\s+`)
+
+func boxerenNameKey(name string) string {
+	return normalize(boxerenAbbreviation.ReplaceAllString(name, "van de "))
+}
+
+func boxerenAlternateName(name string) string {
+	if boxerenAbbreviation.MatchString(name) {
+		return boxerenAbbreviation.ReplaceAllString(name, "van de ")
+	}
+	return boxerenExpanded.ReplaceAllString(name, "v.d. ")
+}
+
+func boxerenAliasMatch(d Dog, r Ref) bool {
+	return normalize(d.Name) != normalize(r.Name) &&
+		boxerenNameKey(d.Name) == boxerenNameKey(r.Name) &&
+		d.DOB != "" && d.DOB == r.DOB && poCompatible(d, r)
+}
+
 func boxerenRef(a *html.Node) *Ref {
 	if a == nil {
 		return nil
@@ -396,9 +418,14 @@ func boxerenProfile(doc *html.Node, id, origin string, includeChildren bool) (Re
 	if !includeChildren {
 		return r, nil, nil
 	}
+	offspring, err := boxerenOffspring(doc, r, origin)
+	return r, offspring, err
+}
+
+func boxerenOffspring(doc *html.Node, r Record, origin string) ([]Sourced, error) {
 	section := elementID(doc, "offspring")
 	if section == nil {
-		return r, nil, errors.New("Boxeren offspring section missing")
+		return nil, errors.New("Boxeren offspring section missing")
 	}
 	var children []Sourced
 	seen := map[string]bool{}
@@ -409,7 +436,7 @@ func boxerenProfile(doc *html.Node, id, origin string, includeChildren bool) (Re
 				continue
 			}
 			if len(cells) < 4 {
-				return r, nil, errors.New("Boxeren offspring table changed")
+				return nil, errors.New("Boxeren offspring table changed")
 			}
 			ref := boxerenRef(tag(cells[1], "a"))
 			if ref == nil || ref.ID == r.ID || seen[ref.ID] {
@@ -426,21 +453,21 @@ func boxerenProfile(doc *html.Node, id, origin string, includeChildren bool) (Re
 			case "F":
 				child.Dam = &parent
 			default:
-				return r, nil, errors.New("Boxeren parent sex unknown")
+				return nil, errors.New("Boxeren parent sex unknown")
 			}
 			if e := validateRecord(child); e != nil {
-				return r, nil, e
+				return nil, e
 			}
 			children = append(children, Sourced{Source: "boxeren", Record: child})
 			if len(children) > 10000 {
-				return r, nil, errors.New("Boxeren offspring limit exceeded")
+				return nil, errors.New("Boxeren offspring limit exceeded")
 			}
 		}
 	}
 	if len(children) == 0 && !strings.HasPrefix(nodeText(class(section, "section-subtitle")), "0 offspring") {
-		return r, nil, errors.New("Boxeren offspring list not recognised")
+		return nil, errors.New("Boxeren offspring list not recognised")
 	}
-	return r, children, nil
+	return children, nil
 }
 
 // Fetch only exact matching result cards, then a bounded number of profiles.
@@ -476,30 +503,31 @@ func (s *PublicRegistry) lookup(ctx context.Context, d Dog, ids map[string]map[s
 		if len(strings.TrimSpace(d.Name)) < 2 {
 			return nil, nil
 		}
-		doc, e := s.get(ctx, "/search.php", url.Values{"name": {d.Name}, "lang": {"en"}})
-		if e != nil {
-			return nil, e
+		names := []string{d.Name}
+		if alternate := boxerenAlternateName(d.Name); alternate != d.Name {
+			names = append(names, alternate)
 		}
-		if doc == nil {
-			return nil, errors.New("Boxeren search page missing")
-		}
-		for _, a := range nodes(doc, func(n *html.Node) bool { return n.Data == "a" && hasClass(n, "search-result-card") }) {
-			name := nodeText(class(a, "search-result-name"))
-			var candidate Ref
-			registration(&candidate, nodeText(class(a, "search-result-registration")))
-			sameReg := false
-			for _, reg := range d.Registrations {
-				if k := registrationKey(reg); k != "" && k == registrationKey(candidate) {
-					sameReg = true
+		seenIDs := map[string]bool{}
+		for _, name := range names {
+			doc, e := s.get(ctx, "/search.php", url.Values{"name": {name}, "lang": {"en"}})
+			if e != nil { return nil, e }
+			if doc == nil { return nil, errors.New("Boxeren search page missing") }
+			for _, a := range nodes(doc, func(n *html.Node) bool { return n.Data == "a" && hasClass(n, "search-result-card") }) {
+				resultName := nodeText(class(a, "search-result-name"))
+				var candidate Ref
+				registration(&candidate, nodeText(class(a, "search-result-registration")))
+				sameReg := false
+				for _, reg := range d.Registrations {
+					if k := registrationKey(reg); k != "" && k == registrationKey(candidate) { sameReg = true }
+				}
+				if boxerenNameKey(resultName) != boxerenNameKey(d.Name) && !sameReg { continue }
+				u, e := url.Parse(attr(a, "href"))
+				if e == nil && u.Host == "" && u.Scheme == "" && strings.TrimPrefix(u.Path, "/") == "hund.php" && numericID.MatchString(u.Query().Get("hid")) {
+					id := u.Query().Get("hid")
+					if !seenIDs[id] { candidates = append(candidates, id); seenIDs[id] = true }
 				}
 			}
-			if normalize(name) != normalize(d.Name) && !sameReg {
-				continue
-			}
-			u, e := url.Parse(attr(a, "href"))
-			if e == nil && u.Host == "" && u.Scheme == "" && strings.TrimPrefix(u.Path, "/") == "hund.php" && numericID.MatchString(u.Query().Get("hid")) {
-				candidates = append(candidates, u.Query().Get("hid"))
-			}
+			if len(candidates) > 0 { break }
 		}
 	} else if len(candidates) == 0 {
 		for _, reg := range d.Registrations {
@@ -512,8 +540,11 @@ func (s *PublicRegistry) lookup(ctx context.Context, d Dog, ids map[string]map[s
 			}
 		}
 	}
-	if len(candidates) > 2 {
+	if s.Info.ID == "boxeren" && len(candidates) > 2 {
 		return nil, errors.New("multiple registry candidates; refine identity using registration or date of birth")
+	}
+	if len(candidates) > 6 {
+		return nil, errors.New("too many registry profile identifiers for a bounded lookup")
 	}
 	var out []Sourced
 	seen := map[string]bool{}
@@ -523,37 +554,34 @@ func (s *PublicRegistry) lookup(ctx context.Context, d Dog, ids map[string]map[s
 		}
 		seen[id] = true
 		var r Record
+		var doc *html.Node
 		var err error
 		if s.Info.ID == "boxeren" {
-			doc, e := s.get(ctx, "/hund.php", url.Values{"hid": {id}, "lang": {"en"}})
-			if e != nil {
-				return out, e
-			}
-			if doc == nil {
-				continue
-			}
-			var offspring []Sourced
-			r, offspring, err = boxerenProfile(doc, id, s.Origin, children != nil)
-			if children != nil && err == nil {
-				children[id] = offspring
-			}
+			doc, err = s.get(ctx, "/hund.php", url.Values{"hid": {id}, "lang": {"en"}})
+			if err != nil { return out, err }
+			if doc == nil { continue }
+			r, _, err = boxerenProfile(doc, id, s.Origin, false)
 		} else {
-			doc, e := s.get(ctx, "/boxer/avlsdatabase/grunddata.asp", url.Values{"hundID": {id}})
-			if e != nil {
-				return out, e
-			}
-			if doc == nil {
-				continue
-			}
+			doc, err = s.get(ctx, "/boxer/avlsdatabase/grunddata.asp", url.Values{"hundID": {id}})
+			if err != nil { return out, err }
+			if doc == nil { continue }
 			r, err = clubProfile(doc, id, s.Origin)
 		}
-		if err != nil {
-			return out, err
-		}
-		if normalize(r.Name) != normalize(d.Name) && !identityMatch(d, r.Ref) && !ids[s.Info.ID][id] {
+		if err != nil { return out, err }
+		if normalize(r.Name) != normalize(d.Name) && !matches(d, r.Ref, s.Info.ID, ids) {
 			continue
 		}
 		out = append(out, Sourced{Source: s.Info.ID, Record: r})
+		if children != nil {
+			var offspring []Sourced
+			if s.Info.ID == "boxeren" {
+				offspring, err = boxerenOffspring(doc, r, s.Origin)
+			} else {
+				offspring, err = clubOffspring(doc, r, s.Origin)
+			}
+			if err != nil { return out, err }
+			children[id] = offspring
+		}
 	}
 	return out, nil
 }
@@ -639,4 +667,39 @@ func clubProfile(doc *html.Node, id, origin string) (Record, error) {
 	r.Sire = parent("Far")
 	r.Dam = parent("Mor")
 	return r, validateRecord(r)
+}
+
+// Afkom is a separate labelled section of the public Grundinfo page. Empty
+// lists omit the heading entirely. Do not follow pedigree/owner links.
+func clubOffspring(doc *html.Node, parent Record, origin string) ([]Sourced, error) {
+	heading := first(doc, func(n *html.Node) bool {
+		return n.Data == "h4" && (nodeText(n) == "Afkom" || strings.HasPrefix(nodeText(n), "Afkom ("))
+	})
+	if heading == nil { return nil, nil }
+	var out []Sourced
+	seen := map[string]bool{}
+	for n := heading.NextSibling; n != nil; n = n.NextSibling {
+		if n.Type == html.ElementNode && n.Data == "h4" { break }
+		for _, a := range nodes(n, func(x *html.Node) bool { return x.Data == "a" }) {
+			u, err := url.Parse(attr(a, "href"))
+			if err != nil || u.Host != "" || u.Scheme != "" || u.User != nil || u.Fragment != "" || (u.Path != "grunddata.asp" && u.Path != "/boxer/avlsdatabase/grunddata.asp") || len(u.Query()) != 1 { continue }
+			id := u.Query().Get("hundID")
+			if !clubID.MatchString(id) || id == parent.ID || seen[id] { continue }
+			ref := Ref{ID: id, Name: nodeText(a)}
+			registration(&ref, id)
+			child := Record{Ref: ref, URL: origin+"/boxer/avlsdatabase/grunddata.asp?hundID="+url.QueryEscape(id)}
+			p := parent.Ref
+			switch parent.Sex {
+			case "M": child.Sire = &p
+			case "F": child.Dam = &p
+			default: return nil, errors.New("Danish club offspring parent sex unknown")
+			}
+			if err := validateRecord(child); err != nil { return nil, err }
+			seen[id] = true
+			out = append(out, Sourced{Source: "boxer-klubben", Record: child})
+			if len(out) > 10000 { return nil, errors.New("Danish club offspring limit exceeded") }
+		}
+	}
+	if len(out) == 0 { return nil, errors.New("Danish club offspring section contains no recognised profile links") }
+	return out, nil
 }

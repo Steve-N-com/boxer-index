@@ -76,3 +76,15 @@ func TestRegionalRegistryConfiguration(t *testing.T){
 		r,_,e:=configureRegistries(nil,sourcePacing{},x.id);if e!=nil||len(r)!=1||r[0].Gate.ID!=x.gate||r[0].Info.ID!=x.id{t.Fatalf("configuration %s: %v %v",x.id,r,e)}
 	}
 }
+
+func TestNorthernOffspringPagination(t *testing.T) {
+	doc := regionalFixture(t,`<div id="r-meta">2 results</div><div id="r-pager"><button disabled>Prev</button>Page 1 of 2<button>Next</button></div>
+<table><thead><tr><th>Dog</th><th>Sex</th><th>Sire</th><th>Dam</th></tr></thead><tbody id="r-body"><tr><td><a data-dog="201">Child One</a></td><td>Dog</td><td><a data-dog="100">Parent</a></td><td><a data-dog="102">Dam</a></td></tr></tbody></table>`)
+	rows,info,err:=northernPageRecords(doc,true)
+	if err!=nil||len(rows)!=1||info.Count!=2||info.Page!=1||info.Pages!=2||info.Rows!=1||rows[0].Sire.ID!="dog:100"{t.Fatalf("page %+v rows %+v err %v",info,rows,err)}
+	if _,err=northernRecords(doc,true);err==nil{t.Fatal("partial page treated as complete")}
+	pager:=elementID(doc,"r-pager")
+	next:=first(pager,func(n *html.Node)bool{return n.Data=="button"&&nodeText(n)=="Next"})
+	next.Attr=append(next.Attr,html.Attribute{Key:"disabled",Val:""})
+	if _,_,err=northernPageRecords(doc,true);err==nil{t.Fatal("disabled Next accepted on non-final page")}
+}

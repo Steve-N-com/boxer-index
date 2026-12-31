@@ -49,7 +49,7 @@ func (w Worker) claim(ctx context.Context) (Job, error) {
 	if e != nil {
 		return j, e
 	}
-	e = w.DB.QueryRowContext(ctx, `WITH next AS (SELECT j.id FROM jobs j JOIN roots r ON r.dog_id=j.root_id AND r.run=j.run WHERE r.enabled AND j.state='queued' AND j.available_at<=now() AND (NOT $1 OR EXISTS(SELECT 1 FROM source_request_gate WHERE id=1 AND next_request_at<=clock_timestamp())) ORDER BY j.depth,j.id FOR UPDATE OF j SKIP LOCKED LIMIT 1) UPDATE jobs j SET state='running',attempts=attempts+1,lease_until=now()+interval '30 minutes',updated_at=now() FROM next WHERE j.id=next.id RETURNING j.id,j.root_id,j.run,j.dog_id,j.direction,j.depth,j.attempts`, w.Connector.Base != "").Scan(&j.ID, &j.RootID, &j.Run, &j.DogID, &j.Direction, &j.Depth, &j.Attempts)
+	e = w.DB.QueryRowContext(ctx, `WITH next AS (SELECT j.id FROM jobs j JOIN roots r ON r.dog_id=j.root_id AND r.run=j.run WHERE r.enabled AND j.state='queued' AND j.available_at<=now() AND (NOT $1 OR EXISTS(SELECT 1 FROM source_request_gate WHERE id=1 AND next_request_at<=clock_timestamp())) ORDER BY j.depth,j.id FOR UPDATE OF j SKIP LOCKED LIMIT 1) UPDATE jobs j SET state='running',attempts=attempts+1,lease_until=now()+interval '30 minutes',updated_at=now() FROM next WHERE j.id=next.id RETURNING j.id,j.root_id,j.run,j.dog_id,j.direction,j.depth,j.attempts`, w.Connector.Base != "" && len(w.Registries) == 0).Scan(&j.ID, &j.RootID, &j.Run, &j.DogID, &j.Direction, &j.Depth, &j.Attempts)
 	return j, e
 }
 func (w Worker) fail(ctx context.Context, j Job, e error) {
@@ -99,43 +99,60 @@ func (w Worker) process(ctx context.Context, j Job) error {
 	if e != nil {
 		return e
 	}
+	var sourceWarnings []string
 	remote, e := w.Connector.fetch(ctx, d, false)
 	if e != nil {
-		return e
+		if len(w.Registries) == 0 { return e }
+		sourceWarnings = append(sourceWarnings, "authorised-api: "+safeLogError(e))
 	}
 	l.Info("initial source candidates", "catalogue_records", len(local), "api_records", len(remote))
 	all := append(local, remote...)
-	var sourceWarnings []string
 	publicChildren := map[string]map[string][]Sourced{}
-	for _, registry := range w.Registries {
-		if j.Direction == "down" && depthAllowed(j.Depth, r.OffspringLimit) {
-			publicChildren[registry.Info.ID] = map[string][]Sourced{}
+	sourceFailed := map[string]bool{}
+	wantOffspring := j.Direction == "down" && depthAllowed(j.Depth, r.OffspringLimit)
+	// Each registry gets its own request budget and independent pacing gate.
+	// Keep any verified records returned with an incomplete-source warning.
+	lookupRegistry := func(registry *PublicRegistry, dog Dog, anchors map[string]map[string]bool) {
+		source := registry.Info.ID
+		if wantOffspring && publicChildren[source] == nil {
+			publicChildren[source] = map[string][]Sourced{}
 		}
 		budget := 75 * time.Second
-		// The Chromium registries load JavaScript pages and may need a second
-		// paced search before fetching the matching detail page.
-		if registry.Info.ID == dutchSource || registry.Info.ID == pedigreeOnlineSource || registry.Info.ID == cdfSource || registry.Info.ID == councilSource {
+		switch source {
+		case dutchSource, pedigreeOnlineSource, cdfSource, councilSource:
 			budget = 100 * time.Second
-		}
-		// LOF Select opens a search mode and optionally a separate descendants panel.
-		if registry.Info.ID == sccSource || registry.Info.ID == afSource || registry.Info.ID == munichSource || registry.Info.ID == northernSource || registry.Info.ID == ibcSource {
+		case sccSource, afSource, munichSource, northernSource, ibcSource:
 			budget = 180 * time.Second
 		}
-		sourceLog:=l.With("source",registry.Info.ID)
-		sourceStart:=time.Now()
-		sourceLog.Info("registry lookup started", "offspring_requested", publicChildren[registry.Info.ID]!=nil, "timeout", budget)
+		// Reserve time to persist results before the job lease expires.
+		if deadline, ok := ctx.Deadline(); ok {
+			budget = min(budget, time.Until(deadline)-20*time.Second)
+			if budget <= 0 {
+				sourceWarnings = append(sourceWarnings, source+": job time budget exhausted")
+				sourceFailed[source] = true
+				return
+			}
+		}
+		sourceLog := l.With("source", source)
+		sourceStart := time.Now()
+		sourceLog.Info("registry lookup started", "offspring_requested", wantOffspring, "timeout", budget)
 		sourceCtx, cancel := context.WithTimeout(ctx, budget)
-		found, err := registry.lookup(sourceCtx, d, ids, publicChildren[registry.Info.ID])
+		found, err := registry.lookup(sourceCtx, dog, anchors, publicChildren[source])
 		cancel()
 		all = append(all, found...)
-		childCount:=0
-		for _, children:=range publicChildren[registry.Info.ID] {childCount+=len(children)}
+		childCount := 0
+		for _, children := range publicChildren[source] { childCount += len(children) }
 		if err != nil {
-			sourceWarnings = append(sourceWarnings, registry.Info.ID+": "+safeLogError(err))
-			sourceLog.Warn("registry lookup incomplete", "records",len(found),"offspring_candidates",childCount,"duration",time.Since(sourceStart),"error",safeLogError(err))
+			sourceFailed[source] = true
+			sourceWarnings = append(sourceWarnings, source+": "+safeLogError(err))
+			sourceLog.Warn("registry lookup incomplete", "records", len(found), "offspring_candidates", childCount, "duration", time.Since(sourceStart), "error", safeLogError(err))
 		} else {
-			sourceLog.Info("registry lookup completed", "records",len(found),"offspring_candidates",childCount,"duration",time.Since(sourceStart))
+			sourceLog.Info("registry lookup completed", "records", len(found), "offspring_candidates", childCount, "duration", time.Since(sourceStart))
 		}
+	}
+	initialDog := d
+	for _, registry := range w.Registries {
+		lookupRegistry(registry, d, ids)
 	}
 	selected, ambiguous := exactCandidates(d, all, ids)
 	l.Info("identity matching completed", "candidates",len(all),"selected",len(selected),"ambiguous",ambiguous)
@@ -184,6 +201,7 @@ func (w Worker) process(ctx context.Context, j Job) error {
 			return e
 		}
 	}
+	var stored []Sourced
 	isUp := j.Direction == "up" || j.Direction == "up-offspring"
 	for _, s := range selected {
 		l.Debug("storing verified record")
@@ -200,6 +218,7 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		if e = saveSourceLocations(ctx, tx, d.ID, s, "record"); e != nil {
 			return e
 		}
+		stored = append(stored, s)
 		if isUp && depthAllowed(j.Depth, current.AncestorLimit) {
 			for _, p := range []struct {
 				ref  *Ref
@@ -234,31 +253,63 @@ func (w Worker) process(ctx context.Context, j Job) error {
 	if e = tx.Commit(); e != nil {
 		return e
 	}
-	// Only query offspring at depths strictly below the requested generation limit.
-	var children []Sourced
-	if j.Direction == "down" && depthAllowed(j.Depth, r.OffspringLimit) {
+	// Recheck missed providers with the newly confirmed registration/date.
+	// In the first pass an earlier provider may not have had enough identity
+	// evidence, particularly when the root was entered by name only.
+	var children, second []Sourced
+	if wantOffspring {
 		d, e = dogByID(ctx, w.DB, j.DogID)
-		if e != nil {
-			return e
-		}
+		if e != nil { return e }
 		ids, e = sourceIDs(ctx, w.DB, d.ID)
-		if e != nil {
-			return e
-		}
-		local, e = catalogueFind(ctx, w.DB, d, true)
-		if e != nil {
-			return e
-		}
-		remote, e = w.Connector.fetch(ctx, d, true)
-		if e != nil {
-			return e
-		}
-		children = append(local, remote...)
-		for _, s := range selected {
-			if ids[s.Source][s.Record.ID] {
-				children = append(children, publicChildren[s.Source][s.Record.ID]...)
+		if e != nil { return e }
+		verifiedSources := map[string]bool{}
+		for _, item := range stored { verifiedSources[item.Source] = true }
+		enriched := d.DOB != initialDog.DOB || len(d.Registrations) > len(initialDog.Registrations) || d.Sex != initialDog.Sex
+		if enriched {
+			for _, registry := range w.Registries {
+				if verifiedSources[registry.Info.ID] || sourceFailed[registry.Info.ID] { continue }
+				// Reuse a previously returned compatible profile and its
+				// children rather than issuing another request.
+				matched := false
+				for _, item := range all {
+					if item.Source == registry.Info.ID && matches(d, item.Record.Ref, item.Source, ids) && poCompatible(d, item.Record.Ref) { matched = true; break }
+				}
+				if !matched {
+					lookupRegistry(registry, d, ids)
+				}
 			}
 		}
+		// Only strong matches against the persisted identity may contribute
+		// additional public records or descendant lists in this pass.
+		seen := map[string]bool{}
+		for _, item := range stored { seen[item.Source+"\x00"+item.Record.ID] = true }
+		for _, item := range all {
+			key := item.Source+"\x00"+item.Record.ID
+			if seen[key] || !poCompatible(d, item.Record.Ref) || !matches(d, item.Record.Ref, item.Source, ids) { continue }
+			seen[key] = true
+			second = append(second, item)
+		}
+		local, e = catalogueFind(ctx, w.DB, d, true)
+		if e != nil { return e }
+		apiBudget := sourceRequestTimeout
+		if deadline, ok := ctx.Deadline(); ok && len(w.Registries)>0 {
+			apiBudget = min(apiBudget,time.Until(deadline)-20*time.Second)
+		}
+		if w.Connector.Base=="" {
+			remote,e=nil,nil
+		} else if apiBudget<=0 {
+			remote=nil
+			e=errors.New("job time budget exhausted")
+		} else {
+			apiCtx, cancel := context.WithTimeout(ctx,apiBudget)
+			remote, e = w.Connector.fetch(apiCtx, d, true)
+			cancel()
+		}
+		if e != nil {
+			if len(w.Registries) == 0 { return e }
+			sourceWarnings = append(sourceWarnings, "authorised-api offspring: "+safeLogError(e))
+		}
+		children = append(local, remote...)
 	}
 	tx, e = w.DB.BeginTx(ctx, nil)
 	if e != nil {
@@ -286,6 +337,25 @@ func (w Worker) process(ctx context.Context, j Job) error {
 	offspringScanned := j.Direction == "down" && depthAllowed(j.Depth, current.OffspringLimit)
 	knownOffspring := 0
 	if offspringScanned {
+		for _, item := range second {
+			_, e = storeRecord(ctx, tx, item.Source, item.Record, d.ID)
+			if errors.Is(e, errConflict) {
+				if e = conflict(ctx, tx, d.ID, item.Source, item.Record.ID, "conflicting dog identity", item.Record); e != nil { return e }
+				continue
+			}
+			if e != nil { return e }
+			if e = saveSourceLocations(ctx, tx, d.ID, item, "record"); e != nil { return e }
+			stored = append(stored, item)
+		}
+		d, e = dogByID(ctx, tx, j.DogID)
+		if e != nil { return e }
+		ids, e = sourceIDs(ctx, tx, d.ID)
+		if e != nil { return e }
+		for _, item := range stored {
+			if ids[item.Source][item.Record.ID] {
+				children = append(children, publicChildren[item.Source][item.Record.ID]...)
+			}
+		}
 		for _, s := range children {
 			role := ""
 			if s.Record.Sire != nil && matches(d, *s.Record.Sire, s.Source, ids) {
@@ -346,7 +416,7 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		}
 	}
 	note := ""
-	if len(selected) == 0 {
+	if len(stored) == 0 {
 		note = "No verified source record found"
 	}
 	if ambiguous {
@@ -357,6 +427,26 @@ func (w Worker) process(ctx context.Context, j Job) error {
 			note += "; "
 		}
 		note += fmt.Sprintf("%d offspring candidates; %d linked offspring", len(children), knownOffspring)
+		var results []string
+		for _, registry := range w.Registries {
+			source := registry.Info.ID
+			switch source {
+			case cdfSource, ibcSource, munichSource, councilSource:
+				results = append(results, source+": profile evidence only")
+				continue
+			}
+			count, verified := 0, false
+			for _, item := range stored {
+				if item.Source==source && ids[source][item.Record.ID] {
+					verified=true
+					count+=len(publicChildren[source][item.Record.ID])
+				}
+			}
+			status := fmt.Sprintf("%d", count)
+			if sourceFailed[source] { status+=" (incomplete)" } else if !verified { status="no verified profile" }
+			results=append(results,source+": "+status)
+		}
+		if len(results)>0 { note+="; sources: "+strings.Join(results,", ") }
 	}
 	if len(sourceWarnings) > 0 {
 		if note != "" {
@@ -372,7 +462,7 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		return e
 	}
 	if e = tx.Commit(); e != nil {return e}
-	l.Info("indexing job completed", "selected_records",len(selected),"offspring_candidates",len(children),"linked_offspring",knownOffspring,"source_warnings",len(sourceWarnings),"ambiguous",ambiguous,"duration",time.Since(started))
+	l.Info("indexing job completed", "selected_records",len(stored),"offspring_candidates",len(children),"linked_offspring",knownOffspring,"source_warnings",len(sourceWarnings),"ambiguous",ambiguous,"duration",time.Since(started))
 	return nil
 }
 func (w Worker) Run(ctx context.Context) {
