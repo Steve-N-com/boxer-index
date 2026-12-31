@@ -135,7 +135,7 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		switch source {
 		case dutchSource, pedigreeOnlineSource, cdfSource, councilSource:
 			budget = 100 * time.Second
-		case sccSource, afSource, munichSource, northernSource, ibcSource, cediaSource, afExhibitionSource, sccExpoSource, wdSource:
+		case sccSource, afSource, munichSource, northernSource, ibcSource, cediaSource, afExhibitionSource, sccExpoSource, wdSource, breederSource:
 			budget = 180 * time.Second
 		}
 		// Reserve time to persist results before the job lease expires.
@@ -385,13 +385,13 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		// Exhibition catalogues can mention a parent without publishing a
 		// profile for that parent. Independently supplied offspring candidates
 		// still pass the same persisted-identity verification below.
-		for _, source := range []string{cediaSource, afExhibitionSource, sccExpoSource} {
+		for _, source := range []string{cediaSource, afExhibitionSource, sccExpoSource, breederSource, afSource} {
 			children = append(children, publicChildren[source][""]...)
 		}
 		seenChildren := map[string]bool{}
 		for _, s := range children {
 			switch s.Source {
-			case cediaSource,afExhibitionSource,sccExpoSource:
+			case cediaSource,afExhibitionSource,sccExpoSource,breederSource,afSource:
 				key := s.Source+"\x00"+s.Record.ID+"\x00"+string(jsonBytes(s.Record))
 				if seenChildren[key] {continue}
 				seenChildren[key]=true

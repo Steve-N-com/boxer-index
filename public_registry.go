@@ -50,13 +50,18 @@ var registryDirectory = []RegistryInfo{
 	{ID: munichSource, Name: "Boxer-Klub München — public offers", URL: munichOrigin+munichOffers, Capability: "Current puppy offer parent-name evidence; experimental, permission required"},
 	{ID: northernSource, Name: "Northern Boxer Club — UK CC Records", URL: northernOrigin+northernPath, Capability: "Chromium name search, linked parents and identifiable show-record offspring; permission required"},
 	{ID: councilSource, Name: "UK Boxer Breed Council — Heart List", URL: councilOrigin+councilPath, Capability: "Chromium name search and linked dog identities; supplementary source, permission required"},
-	{ID: cediaSource, Name: "CEDIA — exhibitions", URL: cediaOrigin, Capability: "Selected Boxer show catalogues: name/registration and parent evidence; permission required"},
-	{ID: afExhibitionSource, Name: "AFBoxer — historical exhibitions", URL: afOrigin+"/Expositions/expos.php", Capability: "Selected historical HTML catalogues: name/registration and parent evidence; permission required"},
+	{ID: cediaSource, Name: "CEDIA — exhibitions", URL: cediaOrigin, Capability: "Selected Boxer show catalogues and annual indexes: name/registration and reverse parent evidence; permission required"},
+	{ID: afExhibitionSource, Name: "AFBoxer — historical exhibitions", URL: afOrigin+"/Expositions/expos.php", Capability: "Selected historical HTML catalogues and annual indexes: name/registration and reverse parent evidence; permission required"},
 	{ID: sccExpoSource, Name: "SCC Expo — electronic catalogues", URL: sccExpoOrigin+"/fr-FR/Home/Catalog/", Capability: "Experimental Chromium selected public event catalogues and profiles; permission required"},
 	{ID:wdSource, Name:"Working-Dog", URL:wdOrigin, Capability:"Experimental Chromium name/studbook search, direct parents and explicitly listed offspring; permission required; live interface unverified"},
+	{ID: breederSource, Name: "Independent Boxer breeder archives", Capability: "Selected named litters and pedigree tables; permission required"},
 }
 
 type PublicRegistry struct {
+	archiveURLs []string
+	archiveCache map[string]archiveIndex
+	breederArchives []breederArchive
+	afExtraURLs []string
 	exhibitionURLs []string
 	exhibitionCache map[string]exhibitionPage
 	Info            RegistryInfo
@@ -79,7 +84,7 @@ func configureRegistries(db *sql.DB, pacing sourcePacing, value string) ([]*Publ
 			continue
 		}
 		index, origin, gateID := 0, "", 0
-		var catalogueEnv string
+		var catalogueEnv, archiveEnv string
 		switch id {
 		case "boxeren":
 			origin, gateID = "https://database.boxeren.dk", 2
@@ -122,29 +127,47 @@ func configureRegistries(db *sql.DB, pacing sourcePacing, value string) ([]*Publ
 		case cediaSource:
 			if os.Getenv("CEDIA_AUTHORISED")!="true" {return nil,nil,errors.New("CEDIA automated retrieval requires permission; set CEDIA_AUTHORISED=true only after obtaining it")}
 			index,origin,gateID,catalogueEnv=16,cediaOrigin,13,"CEDIA_CATALOGUES"
+			archiveEnv="CEDIA_ARCHIVES"
 		case afExhibitionSource:
 			if os.Getenv("AFBOXER_AUTHORISED")!="true" {return nil,nil,errors.New("AFBoxer automated retrieval requires permission; set AFBOXER_AUTHORISED=true only after obtaining it")}
 			index,origin,gateID,catalogueEnv=17,afOrigin,8,"AFBOXER_EXHIBITION_CATALOGUES"
+			archiveEnv="AFBOXER_EXHIBITION_ARCHIVES"
 		case sccExpoSource:
 			if os.Getenv("SCC_EXPO_AUTHORISED")!="true" {return nil,nil,errors.New("SCC Expo automated retrieval requires permission; set SCC_EXPO_AUTHORISED=true only after obtaining it")}
 			index,origin,gateID,catalogueEnv=18,sccExpoOrigin,14,"SCC_EXPO_CATALOGUES"
 		case wdSource:
 			if os.Getenv("WORKING_DOG_AUTHORISED")!="true"{return nil,nil,errors.New("Working-Dog automated retrieval requires permission; set WORKING_DOG_AUTHORISED=true only after obtaining it")}
 			index,origin,gateID=19,wdOrigin,15
+		case breederSource:
+			if os.Getenv("BREEDER_ARCHIVES_AUTHORISED")!="true"{return nil,nil,errors.New("independent breeder automated retrieval requires permission; set BREEDER_ARCHIVES_AUTHORISED=true only after obtaining it")}
+			index,gateID=20,16
 		default:
 			return nil, nil, fmt.Errorf("unsupported PUBLIC_REGISTRIES entry %q", id)
 		}
 		if infos[index].Enabled {
 			continue
 		}
-		var catalogues []string
-		if catalogueEnv!="" {
-			var err error
+		var catalogues, archives []string
+		var err error
+		if archiveEnv!="" {
+			archives,err=archiveConfig(id,os.Getenv(archiveEnv))
+			if err!=nil{return nil,nil,err}
+		}
+		if catalogueEnv!="" && (len(archives)==0 || strings.TrimSpace(os.Getenv(catalogueEnv))!="") {
 			catalogues,err=exhibitionConfig(id,os.Getenv(catalogueEnv))
 			if err!=nil{return nil,nil,err}
 		}
 		infos[index].Enabled = true
-		result = append(result, &PublicRegistry{exhibitionURLs: catalogues, Info: infos[index], Origin: origin, Client: newConnector("", "").Client, Gate: &sourceGate{DB: db, Pacing: pacing, ID: gateID}})
+		registry:=&PublicRegistry{archiveURLs:archives,exhibitionURLs:catalogues, Info:infos[index], Origin:origin, Client:newConnector("","").Client, Gate:&sourceGate{DB:db,Pacing:pacing,ID:gateID}}
+		if id==breederSource {
+			registry.breederArchives,err=breederConfig(os.Getenv("BREEDER_ARCHIVES"),registry.Gate,registry.Info)
+			if err!=nil{return nil,nil,err}
+		}
+		if id==afSource {
+			registry.afExtraURLs,err=afExtraConfig(os.Getenv("AFBOXER_LITTER_CATALOGUES"))
+			if err!=nil{return nil,nil,err}
+		}
+		result=append(result,registry)
 	}
 	return result, infos, nil
 }
@@ -516,6 +539,7 @@ func (s *PublicRegistry) lookup(ctx context.Context, d Dog, ids map[string]map[s
 	switch s.Info.ID {
 	case wdSource:return s.wdLookup(ctx,d,ids,children)
 	case cediaSource,afExhibitionSource,sccExpoSource:return s.exhibitionLookup(ctx,d,ids,children)
+	case breederSource:return s.breederLookup(ctx,d,ids,children)
 	case ibcSource:return s.ibcLookup(ctx,d,ids,children)
 	case munichSource:return s.munichLookup(ctx,d,ids,children)
 	case northernSource,councilSource:return s.ukLookup(ctx,d,ids,children)
