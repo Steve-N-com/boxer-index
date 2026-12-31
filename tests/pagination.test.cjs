@@ -121,3 +121,47 @@ test('queue actions use authenticated mutation and retain the page', async () =>
   await run("changeJob({dataset:{jobId:'42',jobAction:'cancel'}})");
   assert.equal(requests[count].options.body, '{"action":"cancel"}');
 });
+
+test('bulk queue controls use global counts and disable ineligible actions', () => {
+  const {run} = fixture(() => { throw Error('unexpected network request'); });
+  const queued = run("bulkJobActions({queued:350,paused:0})");
+  assert.match(queued, /data-bulk-job-action="pause">Pause all/);
+  assert.match(queued, /data-bulk-job-action="resume" disabled>Resume all/);
+  assert.match(queued, /data-bulk-job-action="cancel">Cancel all/);
+  const paused = run("bulkJobActions({queued:0,paused:350})");
+  assert.match(paused, /data-bulk-job-action="pause" disabled/);
+  assert.match(paused, /data-bulk-job-action="resume">Resume all/);
+  assert.match(paused, /data-bulk-job-action="cancel">Cancel all/);
+  const empty = run("bulkJobActions({queued:0,paused:0,running:1})");
+  assert.equal((empty.match(/ disabled>/g)||[]).length, 3);
+});
+
+test('bulk changes submit one request regardless of page and confirm cancellation', async () => {
+  const requests = [];
+  let confirm = false;
+  let affected = 257;
+  const {run, elements} = fixture(async (url, options) => {
+    requests.push({url, options});
+    if (url === '/api/status') return response({queued: 0, paused: 257, running: 0, failed: 0, conflicts: 0});
+    if (options?.method === 'POST') return response({affected, state: 'paused'});
+    return response(page(6, 50, 350));
+  }, '#jobs', () => confirm);
+  await run("queueList.page=6; changeJob({dataset:{bulkJobAction:'pause'}})");
+  assert.equal(requests[0].url, '/api/jobs/action');
+  assert.equal(requests[0].options.body, '{"action":"pause"}');
+  assert.equal(requests[0].options.headers['X-Boxer-Request'], '1');
+  assert.equal(requests.filter(r => r.options?.method === 'POST').length, 1);
+  assert.match(requests.at(-1).url, /page=6/);
+  assert.match(elements.get('#notice').textContent, /Paused 257 tasks/);
+  assert.match(elements.get('#view').innerHTML, /data-bulk-job-action="resume">Resume all/);
+  const count = requests.length;
+  await run("changeJob({dataset:{bulkJobAction:'cancel'}})");
+  assert.equal(requests.length, count);
+  confirm = true;
+  await run("changeJob({dataset:{bulkJobAction:'cancel'}})");
+  assert.equal(requests[count].url, '/api/jobs/action');
+  assert.equal(requests[count].options.body, '{"action":"cancel"}');
+  affected = 0;
+  await run("changeJob({dataset:{bulkJobAction:'resume'}})");
+  assert.equal(elements.get('#notice').textContent, 'No eligible tasks to resume.');
+});
