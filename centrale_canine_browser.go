@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -142,38 +143,139 @@ func (b *dutchBrowser) sccPage(ctx context.Context,id string)(Record,error){
 // The descendants tab must point to an identifiable panel via its own
 // accessibility/fragment relationship. Unrelated or hidden links on the
 // profile page are never interpreted as descendants.
-func (b *dutchBrowser) sccDescendants(ctx context.Context,id string)(*html.Node,error){
+func (b *dutchBrowser) sccDescendants(ctx context.Context,id string)(string,*html.Node,error){
 	var panel string
 	const fn=`function(){
 	const visible=e=>e.getClientRects().length>0&&!e.disabled;
-	const tabs=[...document.querySelectorAll("a,button,[role=tab]")].filter(e=>visible(e)&&e.textContent.trim().toLowerCase()==="descendance");
+	const tabs=[...document.querySelectorAll("a,button,[role=tab]")].filter(e=>visible(e)&&/^descendance(?:\s*\(\d+\))?$/i.test(e.textContent.trim()));
 	if(tabs.length!==1)return "";
 	const tab=tabs[0],href=tab.getAttribute("href")||"",target=tab.getAttribute("aria-controls")||tab.getAttribute("data-bs-target")||tab.getAttribute("data-target")||(href.startsWith("#")?href:"");
 	const id=target.replace(/^#/,"");
 	if(!/^[a-zA-Z0-9_-]+$/.test(id))return "";
 	setTimeout(()=>tab.click(),0);return id;
 	}`
-	if e:=b.callFunction(ctx,fn,nil,&panel);e!=nil{return nil,e}
-	if panel==""{return nil,errors.New("LOF Select descendants tab or panel not recognised")}
+	e:=b.wait(ctx,func()(bool,error){
+		err:=b.callFunction(ctx,fn,nil,&panel)
+		if transientCDPContext(err){return false,nil}
+		return panel!="",err
+	})
+	if e!=nil{return "",nil,fmt.Errorf("LOF Select descendants tab or panel not recognised: %w",e)}
+	doc,e:=b.sccReadDescendants(ctx,id,panel,"")
+	return panel,doc,e
+}
+
+// The signature tracks the actual candidate set rather than spinners or
+// pagination labels. A repeated page is never passed off as new results.
+func sccDescendantSignature(doc *html.Node,id string)string{
+	rows,err:=sccRowsPage(doc,true,true)
+	if err==nil{
+		var keys []string
+		for _,r:=range rows{keys=append(keys,r.ID)}
+		return strings.Join(keys,"|")
+	}
+	return strings.Join(sccDescendantCandidates(doc,id),"|")
+}
+func (b *dutchBrowser) sccReadDescendants(ctx context.Context,id,panel,previous string)(*html.Node,error){
 	var doc *html.Node
 	var parseErr error
 	e:=b.wait(ctx,func()(bool,error){
 		var markup string
-		// Pass the actual tab target and expected dog path as structured
-		// arguments. Require the active panel on that very same profile.
-		closeFn:=`function(panel,path){
+		fn:=`function(panel,path){
 			if(location.pathname!==path||document.readyState!=="complete")return "";
-			const p=document.getElementById(panel);if(!p||!p.getClientRects().length||p.hidden||getComputedStyle(p).visibility==="hidden")return "";
+			const p=document.getElementById(panel);if(!p||!p.getClientRects().length||p.hidden||getComputedStyle(p).visibility==="hidden"||p.getAttribute("aria-busy")==="true")return "";
 			return (`+sccCopyVisibleJS+`)(p);
 		}`
-		err:=b.callFunction(ctx,closeFn,[]any{panel,sccDogPath+id},&markup)
+		err:=b.callFunction(ctx,fn,[]any{panel,sccDogPath+id},&markup)
 		if transientCDPContext(err){return false,nil};if err!=nil{return false,err}
 		if markup==""{return false,nil}
 		if len(markup)>2<<20{return false,errors.New("LOF Select descendants panel too large")}
 		doc,err=html.Parse(strings.NewReader(markup));if err!=nil{return false,err}
-		_,parseErr=sccRows(doc,true)
-		return parseErr==nil,nil
+		_,parseErr=sccRowsPage(doc,true,true)
+		if parseErr!=nil&&len(sccDescendantCandidates(doc,id))==0{return false,nil}
+		return previous==""||sccDescendantSignature(doc,id)!=previous,nil
 	})
-	if e!=nil&&parseErr!=nil{return nil,parseErr}
+	if e!=nil&&parseErr!=nil{return nil,errors.Join(e,parseErr)}
 	return doc,e
+}
+
+func (b *dutchBrowser) sccNextDescendants(ctx context.Context,id,panel,previous string)(*html.Node,error){
+	const fn=`function(panel,path){
+		if(location.pathname!==path)return false;
+		const p=document.getElementById(panel);if(!p)return false;
+		const enabled=e=>e.getClientRects().length>0&&!e.disabled&&!e.closest('[aria-disabled="true"],.disabled,[hidden]');
+		const links=[...p.querySelectorAll("a,button")].filter(e=>enabled(e)&&(e.getAttribute("rel")==="next"||/^(page suivante|suivant)$/i.test(e.getAttribute("aria-label")||"")||/^(suivant|suivante|voir plus|charger plus)$/i.test(e.textContent.trim())));
+		if(links.length!==1)return false;
+		setTimeout(()=>links[0].click(),0);return true;
+	}`
+	var clicked bool
+	if e:=b.callFunction(ctx,fn,[]any{panel,sccDogPath+id},&clicked);e!=nil{return nil,e}
+	if !clicked{return nil,errors.New("LOF Select next descendant page control not recognised")}
+	return b.sccReadDescendants(ctx,id,panel,previous)
+}
+
+// Each pagination click and fallback profile visit receives its own shared
+// request gate. Keep verified offspring even if a later page fails.
+func (s *PublicRegistry) sccCollectOffspring(ctx context.Context,b *dutchBrowser,parent Record)([]Sourced,error){
+	var panel string
+	var doc *html.Node
+	if e:=s.browserActionNamed(ctx,"open-offspring",func(c context.Context)error{
+		var err error;panel,doc,err=b.sccDescendants(c,parent.ID);return err
+	});e!=nil{return nil,e}
+	var result []Sourced
+	var warning error
+	seen,seenPages,candidates:=map[string]bool{},map[string]bool{},map[string]bool{}
+	total:=-1
+	tableOnly:=true
+	for page:=0;page<100;page++{
+		sig:=sccDescendantSignature(doc,parent.ID)
+		if seenPages[sig]{warning=errors.Join(warning,errors.New("LOF Select repeated descendant page"));break}
+		seenPages[sig]=true
+		rows,err:=sccRowsPage(doc,true,true)
+		count,countErr:=sccResultCount(doc,true)
+		if countErr==nil{
+			if total>=0&&count!=total{warning=errors.Join(warning,errors.New("LOF Select descendant counts changed between pages"))}
+			total=max(total,count)
+		}
+		if err==nil&&(parent.Sex=="M"||parent.Sex=="F"||len(rows)==0){
+			items,err:=sccOffspringRows(rows,parent)
+			if err!=nil{warning=errors.Join(warning,err);break}
+			for _,item:=range items{
+				if !seen[item.Record.ID]{seen[item.Record.ID]=true;result=append(result,item)}
+			}
+		}else{
+			tableOnly=false
+			for _,id:=range sccDescendantCandidates(doc,parent.ID){candidates[id]=true}
+		}
+		if sccNextControl(doc)==nil{break}
+		if page==99{warning=errors.Join(warning,errors.New("LOF Select descendant page limit reached"));break}
+		e:=s.browserActionNamed(ctx,"next-offspring-page",func(c context.Context)error{
+			var err error;doc,err=b.sccNextDescendants(c,parent.ID,panel,sig);return err
+		})
+		if e!=nil{warning=errors.Join(warning,e);break}
+	}
+	// In grouped litter/card displays, other-parent links may occur alongside
+	// puppies. Verify the direct sire/dam field on each candidate before import.
+	for _,id:=range sortedSCCIDs(candidates){
+		if seen[id]{continue}
+		var child Record
+		e:=s.browserActionNamed(ctx,"verify-offspring-profile",func(c context.Context)error{
+			var err error;child,err=b.sccPage(c,id);return err
+		})
+		if e!=nil{warning=errors.Join(warning,e);break}
+		if item,ok:=sccVerifiedChild(child,parent);ok{
+			seen[id]=true;result=append(result,item)
+		}
+	}
+	if total<0||len(result)!=total{
+		warning=errors.Join(warning,fmt.Errorf("LOF Select incomplete offspring list: %d verified, advertised total %d",len(result),total))
+	}
+	if !tableOnly{logger(ctx).Info("LOF Select verified offspring from alternative layout","candidates",len(candidates),"verified",len(result))}
+	return result,warning
+}
+
+func sortedSCCIDs(ids map[string]bool)[]string{
+	out:=make([]string,0,len(ids))
+	for id:=range ids{out=append(out,id)}
+	sort.Strings(out)
+	return out
 }
