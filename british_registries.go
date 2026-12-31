@@ -18,10 +18,14 @@ var ukCount = regexp.MustCompile(`^([0-9][0-9,]*) (?:dogs?|results?)$`)
 var councilCount = regexp.MustCompile(`^([0-9][0-9,]*) of [0-9][0-9,]* dogs?$`)
 
 func ukExpectedCount(pattern *regexp.Regexp,text string)(int,error){
+	return ukBoundedCount(pattern,text,100)
+}
+
+func ukBoundedCount(pattern *regexp.Regexp,text string,limit int)(int,error){
 	m:=pattern.FindStringSubmatch(strings.TrimSpace(text))
 	if len(m)!=2{return 0,errors.New("UK registry result count not recognised")}
 	n,e:=strconv.Atoi(strings.ReplaceAll(m[1],",",""))
-	if e!=nil||n<0||n>100{return 0,errors.New("UK registry result count exceeds single-page limit")}
+	if e!=nil||n<0||n>limit{return 0,errors.New("UK registry result count exceeds bounded lookup limit")}
 	return n,nil
 }
 
@@ -77,28 +81,42 @@ func ukTableColumns(table *html.Node)map[string]int{
 }
 func ukRowCellsSafe(row *html.Node)[]*html.Node{if row==nil{return nil};return ukRowCells(row)}
 
+type northernPageInfo struct { Count, Page, Pages, Rows int }
+var northernPager = regexp.MustCompile(`Page ([0-9]+) of ([0-9]+)`)
+
 func northernRecords(doc *html.Node,offspring bool)([]Record,error){
+	rows,info,e:=northernPageRecords(doc,offspring)
+	if e!=nil{return nil,e}
+	if info.Page!=1||info.Pages!=1||info.Rows!=info.Count{return nil,errors.New("Northern Boxer Club results incomplete or paginated")}
+	return rows,nil
+}
+
+func northernPageRecords(doc *html.Node,offspring bool)([]Record,northernPageInfo,error){
+	info:=northernPageInfo{Page:1,Pages:1}
 	bodyID,metaID,pagerID,nameColumn:="d-body","d-meta","d-pager","name"
 	if offspring{bodyID,metaID,pagerID,nameColumn="r-body","r-meta","r-pager","dog"}
 	body:=elementID(doc,bodyID)
-	if body==nil||body.Parent==nil{return nil,errors.New("Northern Boxer Club result table missing")}
-	count,e:=ukExpectedCount(ukCount,nodeText(elementID(doc,metaID)));if e!=nil{return nil,e}
+	if body==nil||body.Parent==nil{return nil,info,errors.New("Northern Boxer Club result table missing")}
+	count,e:=ukBoundedCount(ukCount,nodeText(elementID(doc,metaID)),1000);if e!=nil{return nil,info,e}
+	info.Count=count
 	pager:=elementID(doc,pagerID)
-	if count>0&&!strings.Contains(nodeText(pager),"Page 1 of 1"){return nil,errors.New("Northern Boxer Club results incomplete or paginated")}
-	// Require the Next control to be disabled, not merely a matching text prefix.
 	if count>0{
+		m:=northernPager.FindStringSubmatch(nodeText(pager))
+		if len(m)!=3{return nil,info,errors.New("Northern Boxer Club pagination not recognised")}
+		info.Page,_=strconv.Atoi(m[1]);info.Pages,_=strconv.Atoi(m[2])
+		if info.Page<1||info.Pages<info.Page||info.Pages>8{return nil,info,errors.New("Northern Boxer Club pagination exceeds bounded lookup limit")}
 		next:=first(pager,func(n *html.Node)bool{return n.Data=="button"&&strings.Contains(nodeText(n),"Next")})
-		if next==nil||!ukDisabled(next){return nil,errors.New("Northern Boxer Club result pagination not complete")}
+		if next==nil||ukDisabled(next)!=(info.Page==info.Pages){return nil,info,errors.New("Northern Boxer Club pagination state inconsistent")}
 	}
 	cols:=ukTableColumns(body.Parent)
-	for _,key:=range []string{nameColumn,"sex","sire","dam"}{if _,ok:=cols[key];!ok{return nil,errors.New("Northern Boxer Club columns not recognised")}}
-	if !offspring{for _,key:=range []string{"dob","colour"}{if _,ok:=cols[key];!ok{return nil,errors.New("Northern Boxer Club dog columns missing")}}}
+	for _,key:=range []string{nameColumn,"sex","sire","dam"}{if _,ok:=cols[key];!ok{return nil,info,errors.New("Northern Boxer Club columns not recognised")}}
+	if !offspring{for _,key:=range []string{"dob","colour"}{if _,ok:=cols[key];!ok{return nil,info,errors.New("Northern Boxer Club dog columns missing")}}}
 	var out []Record
 	rowCount:=0
 	for _,row:=range nodes(body,func(n *html.Node)bool{return n.Data=="tr"}){
 		cells:=ukRowCells(row)
 		if len(cells)==1&&count==0{continue}
-		if len(cells)!=len(cols){return nil,errors.New("Northern Boxer Club row layout changed")}
+		if len(cells)!=len(cols){return nil,info,errors.New("Northern Boxer Club row layout changed")}
 		rowCount++
 		ref:=northernRef(cells[cols[nameColumn]],ukSex(nodeText(cells[cols["sex"]])))
 		if ref==nil||ref.ID==""{continue}
@@ -107,11 +125,12 @@ func northernRecords(doc *html.Node,offspring bool)([]Record,error){
 			r.DOB=regionalDate(nodeText(cells[cols["dob"]]))
 			r.Colour=ukColour(nodeText(cells[cols["colour"]]))
 		}
-		if e=validateRecord(r);e!=nil{return nil,e}
+		if e=validateRecord(r);e!=nil{return nil,info,e}
 		out=append(out,r)
 	}
-	if rowCount!=count{return nil,errors.New("Northern Boxer Club results still loading or incomplete")}
-	return out,nil
+	info.Rows=rowCount
+	if rowCount>count||count>0&&rowCount==0||info.Pages==1&&rowCount!=count{return nil,info,errors.New("Northern Boxer Club results still loading or incomplete")}
+	return out,info,nil
 }
 func ukDisabled(n *html.Node)bool{
 	for _,a:=range n.Attr{if a.Key=="disabled"||a.Key=="aria-disabled"&&a.Val=="true"{return true}}
@@ -199,7 +218,7 @@ func (b *dutchBrowser) ukTab(ctx context.Context,label string)error{
 	if e!=nil{return e};if !done{return errors.New("Northern Boxer Club tab not recognised")};return nil
 }
 
-func (b *dutchBrowser) ukSearch(ctx context.Context,query,mode string)([]Record,error){
+func (b *dutchBrowser) ukSearch(ctx context.Context,query,mode string,pageInfo *northernPageInfo)([]Record,error){
 	body,meta,pager,input,submit:="d-body","d-meta","d-pager","d-q","d-go"
 	keep:=[]int{0,1,3,4,7,8}
 	switch mode{
@@ -236,7 +255,12 @@ func (b *dutchBrowser) ukSearch(ctx context.Context,query,mode string)([]Record,
 		if err=b.callFunction(ctx,ukRenderJS,[]any{body,meta,pager,keep},&markup);err!=nil{return false,err}
 		if len(markup)==0{return false,nil};if len(markup)>512<<10{return false,errors.New("UK registry results too large")}
 		doc,err:=html.Parse(strings.NewReader(markup));if err!=nil{return false,err}
-		if mode=="council"{records,parseErr=councilRecords(doc)}else{records,parseErr=northernRecords(doc,mode!="dog")}
+		if mode=="council"{records,parseErr=councilRecords(doc)}else if pageInfo!=nil{
+			var info northernPageInfo
+			records,info,parseErr=northernPageRecords(doc,true)
+			if parseErr==nil&&info.Page!=1{parseErr=errors.New("Northern Boxer Club search not on first page")}
+			if parseErr==nil{*pageInfo=info}
+		}else{records,parseErr=northernRecords(doc,mode!="dog")}
 		return parseErr==nil,nil
 	})
 	if e!=nil&&parseErr!=nil{return nil,parseErr}
@@ -254,14 +278,33 @@ func (s *PublicRegistry) ukLookup(ctx context.Context,d Dog,ids map[string]map[s
 		if e=s.browserActionNamed(ctx,"open-dogs",func(c context.Context)error{return b.ukTab(c,"Dogs")});e!=nil{return nil,e}
 	}
 	var records []Record
-	if e=s.browserActionNamed(ctx,"search-name",func(c context.Context)error{var err error;records,err=b.ukSearch(c,regionalName(d.Name),mode);return err});e!=nil{return nil,e}
+	if e=s.browserActionNamed(ctx,"search-name",func(c context.Context)error{var err error;records,err=b.ukSearch(c,regionalName(d.Name),mode,nil);return err});e!=nil{return nil,e}
 	found,e:=regionalSelect(s.Info.ID,d,ids,records,true)
 	if e!=nil||len(found)!=1||children==nil||mode!="dog"{return found,e}
 	parent:=found[0].Record
 	role:="sire"
 	if parent.Sex=="F"{role="dam"}else if parent.Sex!="M"{return found,errors.New("Northern Boxer Club parent sex unknown")}
 	if e=s.browserActionNamed(ctx,"open-results",func(c context.Context)error{return b.ukTab(c,"Results")});e!=nil{return found,e}
-	if e=s.browserActionNamed(ctx,"search-offspring",func(c context.Context)error{var err error;records,err=b.ukSearch(c,parent.Name,role);return err});e!=nil{return found,e}
+	var page northernPageInfo
+	if e=s.browserActionNamed(ctx,"search-offspring",func(c context.Context)error{var err error;records,err=b.ukSearch(c,parent.Name,role,&page);return err});e!=nil{return found,e}
+	totalRows:=page.Rows
+	var warning error
+	for page.Page<page.Pages{
+		var next []Record
+		var info northernPageInfo
+		// Each visible Next click is a separately paced browser action.
+		e=s.browserActionNamed(ctx,"next-offspring-page",func(c context.Context)error{
+			var err error
+			next,info,err=b.ukNextOffspringPage(c,page)
+			return err
+		})
+		if e!=nil{warning=e;break}
+		totalRows+=info.Rows
+		if totalRows>info.Count{warning=errors.New("Northern Boxer Club offspring results overlap or count changed");break}
+		records=append(records,next...)
+		page=info
+	}
+	if warning==nil&&totalRows!=page.Count{warning=errors.New("Northern Boxer Club offspring result count incomplete")}
 	seen:=map[string]bool{}
 	for _,r:=range records{
 		p:=r.Sire;if role=="dam"{p=r.Dam}
@@ -274,5 +317,33 @@ func (s *PublicRegistry) ukLookup(ctx context.Context,d Dog,ids map[string]map[s
 		seen[r.ID]=true
 		children[parent.ID]=append(children[parent.ID],Sourced{Source:northernSource,Record:r})
 	}
-	return found,nil
+	return found,warning
+}
+
+
+// Follow only the existing visible Next button on a selected parent's results.
+// Require the expected page number and stable advertised total before using rows.
+func (b *dutchBrowser) ukNextOffspringPage(ctx context.Context, previous northernPageInfo)([]Record,northernPageInfo,error){
+	var clicked bool
+	err:=b.callFunction(ctx,`function(){const p=document.getElementById("r-pager");if(!p)return false;const buttons=[...p.querySelectorAll("button")].filter(x=>x.textContent.trim().includes("Next")&&!x.disabled&&x.getAttribute("aria-disabled")!=="true"&&x.getClientRects().length>0);if(buttons.length!==1)return false;buttons[0].click();return true;}`,nil,&clicked)
+	if err!=nil{return nil,northernPageInfo{},err}
+	if !clicked{return nil,northernPageInfo{},errors.New("Northern Boxer Club Next control unavailable")}
+	var records []Record
+	var info northernPageInfo
+	var parseErr error
+	err=b.wait(ctx,func()(bool,error){
+		var markup string
+		e:=b.callFunction(ctx,ukRenderJS,[]any{"r-body","r-meta","r-pager",[]int{4,5,11,12}},&markup)
+		if transientCDPContext(e){return false,nil}
+		if e!=nil{return false,e}
+		if markup==""{return false,nil}
+		if len(markup)>512<<10{return false,errors.New("UK registry results too large")}
+		doc,e:=html.Parse(strings.NewReader(markup));if e!=nil{return false,e}
+		records,info,parseErr=northernPageRecords(doc,true)
+		if parseErr!=nil{return false,nil}
+		if info.Count!=previous.Count||info.Pages!=previous.Pages{return false,errors.New("Northern Boxer Club pagination total changed")}
+		return info.Page==previous.Page+1,nil
+	})
+	if err!=nil&&parseErr!=nil{return nil,info,parseErr}
+	return records,info,err
 }

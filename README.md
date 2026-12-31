@@ -181,10 +181,14 @@ PUBLIC_REGISTRIES=boxeren,boxer-klubben,dutch-dog-data
 
 Set just one identifier to enable only that provider, or leave empty to disable all direct scraping. Redeploy, then add or refresh an indexing root. Existing uploads and the authorised HTTP connector continue to work. Scraped records pass through the same identity checks and selected generation limits; source links use the actual registry dog page. Only the dog identification and lineage fields are retained.
 
+When offspring indexing is enabled, every configured provider is searched, not just the first one with results. After a successful identity resolution, providers that did not find a verified match can be retried once with the newly confirmed registration or birth date in the same job. Providers reporting a failed request are not retried immediately. The indexing queue reports candidate counts, unique linked offspring and source-specific outcomes; partial results and source warnings remain visible. An optional API failure does not block the independently paced public registries. All records must still pass identity and parent verification and normal deduplication. No generation limit or request delay is bypassed.
+
+Boxeren, Danish Boxer-klubben, Dutch Dog Data, Pedigree Online, Centrale Canine, AFBoxer and the Northern Boxer Club can contribute identifiable offspring when their supported public interfaces return them. Chiens de France, IBC public listings, Munich public offers and the UK Breed Council Heart List currently supply profile or parent evidence only: these pages do not provide a verified individual offspring enumeration. Unnamed puppies, unrelated recommendations, member-only registries and sources requiring authorisation are not treated as an offspring database.
+
 | Source | Direct support |
 | --- | --- |
-| [Boxeren.dk](https://database.boxeren.dk/search.php) | Exact-name search, known profile IDs, direct parents, and direct offspring from the selected dog's profile |
-| [Boxer-klubben](https://www.boxer-klubben.dk/boxer/avlsdatabase/default.asp) | Targeted registration lookup and linked parents; name-only search and offspring not implemented |
+| [Boxeren.dk](https://database.boxeren.dk/search.php) | Exact-name search (including v.d./van de variants with corroborating birth date), known profile IDs, direct parents and direct offspring |
+| [Boxer-klubben](https://www.boxer-klubben.dk/boxer/avlsdatabase/default.asp) | Targeted registration lookup, linked parents and linked offspring from the public Afkom section; name-only lookup not implemented |
 | [Dutch Dog Data](https://www.dutchdogdata.nl/home) | Automatic registration/name search, linked parents and listed offspring; optional direct profile URL |
 | [The Breed Archive](https://boxer.breedarchive.com/home/termsofuse) | Not scraped: published terms prohibit automated access |
 | [Pedigree Database](https://www.pedigreedatabase.com/poodle/terms_of_service.html) | Not scraped: written permission required for copying pedigree collections |
@@ -194,7 +198,7 @@ Set just one identifier to enable only that provider, or leave empty to disable 
 | [Centrale Canine — LOF Select](https://www.centrale-canine.fr/lofselect) | Experimental Chromium name/LOF search, direct parents and descendants; permission required; live DOM unverified |
 | [Internationaler Boxer-Club (IBC)](https://ibc-boxerclub.de/deckruedenkatalog-deutscher-boxer.html) | Public stud and breeding listings, explicit registration/name matching and direct parents; permission required |
 | [Boxer-Klub München — public offers](https://www.bk-muenchen.de/offerten/) | Experimental current litter parent-name evidence; permission required, not the ZISonline member database |
-| [Northern Boxer Club — UK CC Records](https://thenorthernboxerclub.co.uk/cc-records/index.html) | Chromium name lookup, linked parents and identifiable show-record offspring; permission required |
+| [Northern Boxer Club — UK CC Records](https://thenorthernboxerclub.co.uk/cc-records/index.html) | Chromium name lookup, linked parents and identifiable show-record offspring, including bounded result pagination; permission required |
 | [UK Boxer Breed Council — Heart List](https://www.boxerbreedcouncil.co.uk/heartlist.html) | Chromium name lookup and linked dog identities; permission required |
 | [Pedigree-database.com](https://pedigree-database.com/boxer) | Not implemented: interface and permission unverified |
 | [ZISonline](https://www.bk-muenchen.de/zucht/zisonline/) and [BOL](https://www.boxerclubitalia.it/?Area_Soci___BOL=) | Subscription/member access; use authorised exports or adapters |

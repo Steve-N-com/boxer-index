@@ -80,3 +80,9 @@ func TestPedigreeOnlineBrowserRenderedSearch(t *testing.T){
 	found,e:=s.poLookup(ctx,Dog{Name:"Example Boxer",Registrations:[]Ref{{Registry:"NHSB",Registration:"1234567"}}},nil,children)
 	if e!=nil||len(found)!=1||len(children[poFixtureID])!=1{t.Fatalf("browser lookup %+v %+v %v",found,children,e)}
 }
+
+func TestPedigreeOnlineMultipleRegistrationQueries(t *testing.T) {
+	d:=Dog{Name:"Fixture Boxer",Registrations:[]Ref{{Registry:"AKC",Registration:"123"},{Registry:"NHSB",Registration:"456"},{Registry:"LOF",Registration:"789"},{Registry:"LOE",Registration:"012"}}}
+	q:=poQueries(d)
+	if len(q)!=4||q[0].value!="AKC 123"||q[1].value!="NHSB 456"||q[2].value!="LOF 789"||q[3].registration||q[3].value!=d.Name{t.Fatalf("unexpected bounded query sequence: %+v",q)}
+}

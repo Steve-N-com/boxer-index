@@ -252,7 +252,9 @@ func (s *PublicRegistry) poLookup(ctx context.Context,d Dog,ids map[string]map[s
 		if pedigreeOnlineID.MatchString(id){candidates[id]=Ref{ID:id}}
 	}
 	if len(candidates)==0{
+		registrationUnavailable:=false
 		for _,q:=range poQueries(d){
+			if q.registration && registrationUnavailable {continue}
 			var doc *html.Node
 			e=s.browserActionNamed(ctx,"open-search",func(c context.Context)error{return b.navigateRegistryPage(c,pedigreeOnlineDirectory)})
 			if e!=nil{return nil,e}
@@ -263,7 +265,7 @@ func (s *PublicRegistry) poLookup(ctx context.Context,d Dog,ids map[string]map[s
 				if errors.Is(err,errPORegistrationControl){missingRegistration=true;return nil}
 				return err
 			})
-			if missingRegistration && e==nil{logger(ctx).Warn("registration search control unavailable; trying name search","source",pedigreeOnlineSource);continue}
+			if missingRegistration && e==nil{registrationUnavailable=true;logger(ctx).Warn("registration search control unavailable; trying name search","source",pedigreeOnlineSource);continue}
 			if e!=nil{return nil,e}
 			candidates,e=poCandidatesFromDoc(doc,d,q.registration)
 			if e!=nil{return nil,e}
@@ -318,7 +320,7 @@ func poQueries(d Dog) []dutchQuery {
 		value:=strings.TrimSpace(strings.ToUpper(reg.Registry)+" "+reg.Registration)
 		if registrationKey(reg)!="" && len(value)<=100{
 			queries=append(queries,dutchQuery{value,true})
-			break
+			if len(queries)>=3 {break}
 		}
 	}
 	if name:=strings.TrimSpace(d.Name);len(name)>=2&&len(name)<=300{
