@@ -58,29 +58,21 @@ const pedigree=(()=>{
   const maxColumns=Math.max(...[...layers.values()].map(l=>l.length));
   const width=maxColumns*CARD_W+(maxColumns-1)*COL_GAP+MARGIN*2;
   const minRank=ranks[0],maxRank=ranks.at(-1),height=(maxRank-minRank)*(CARD_H+ROW_GAP)+CARD_H+MARGIN*2;
-  const bounds=new Map();
   for(const [rank,layer] of layers){
    const layerWidth=layer.length*CARD_W+(layer.length-1)*COL_GAP;
    const start=(width-layerWidth)/2;
-   bounds.set(rank,{left:start,right:start+layerWidth});
    layer.forEach((n,i)=>{n.x=start+i*(CARD_W+COL_GAP);n.y=MARGIN+(rank-minRank)*(CARD_H+ROW_GAP)});
   }
-  // Route long links outside intervening rows instead of through dog cards.
-  const paths=edges.map((e,i)=>{
+  // Use the same smooth, downward-pointing cubic Bézier for every edge.
+  // Multi-generation connections may pass behind intermediate dog cards;
+  // the edge canvas is deliberately layered below the interactive cards.
+  const paths=edges.map(e=>{
    const p=nodes.get(e.parent_id),c=nodes.get(e.child_id);
    const from={x:p.x+CARD_W/2,y:p.y+CARD_H};
    const to={x:c.x+CARD_W/2+(e.role==='sire'?-27:27),y:c.y};
-   let turns=null;
-   if(c.rank-p.rank>1){
-    const middle=ranks.filter(r=>r>p.rank&&r<c.rank).map(r=>bounds.get(r));
-    if(middle.length){
-     const left=Math.min(...middle.map(b=>b.left))-18-(i%4)*7;
-     const right=Math.max(...middle.map(b=>b.right))+18+(i%4)*7;
-     const lane=Math.abs(from.x-left)+Math.abs(to.x-left)<=Math.abs(from.x-right)+Math.abs(to.x-right)?left:right;
-     turns=[{x:from.x,y:from.y+30},{x:lane,y:from.y+30},{x:lane,y:to.y-30},{x:to.x,y:to.y-30}];
-    }
-   }
-   return {...e,from,to,turns};
+   const middle=(from.y+to.y)/2;
+   const control1={x:from.x,y:middle},control2={x:to.x,y:middle};
+   return {...e,from,to,control1,control2};
   });
   return {nodes,root,paths,width,height};
  }
@@ -155,8 +147,7 @@ const pedigree=(()=>{
     ctx.strokeStyle=e.role==='sire'?'#47799c':'#a85632';ctx.fillStyle=ctx.strokeStyle;
     ctx.lineWidth=(highlight?3:1.75)/Math.max(scale,.30);ctx.setLineDash(e.role==='dam'?[8,5]:[]);
     ctx.beginPath();ctx.moveTo(e.from.x,e.from.y);
-    if(e.turns){for(const t of e.turns)ctx.lineTo(t.x,t.y);ctx.lineTo(e.to.x,e.to.y)}
-    else{const middle=(e.from.y+e.to.y)/2;ctx.bezierCurveTo(e.from.x,middle,e.to.x,middle,e.to.x,e.to.y)}
+    ctx.bezierCurveTo(e.control1.x,e.control1.y,e.control2.x,e.control2.y,e.to.x,e.to.y);
     ctx.stroke();ctx.setLineDash([]);
     const arrow=8/Math.max(scale,.5);ctx.beginPath();ctx.moveTo(e.to.x,e.to.y);ctx.lineTo(e.to.x-arrow*.65,e.to.y-arrow);ctx.lineTo(e.to.x+arrow*.65,e.to.y-arrow);ctx.closePath();ctx.fill();
    }
