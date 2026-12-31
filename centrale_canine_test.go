@@ -17,7 +17,7 @@ import (
 // Fictional fixtures reflect the publicly documented labels and URL paths.
 // They are not captures of the live JavaScript interface.
 const sccFixtureID = "example-boxer-1234567"
-const sccFixtureProfile = `<main><h1>Example Boxer</h1><p>Boxer</p><p>Sexe</p><p>Mâle</p><h4>Né(e) le</h4><p>07 septembre 2020</p><h4>Numéro LOF</h4><p>123456/23456</p><h4>Identifiant</h4><p>999999999999999</p><h4>Père : <a href="/chien/example-sire-1234568">Example Sire</a></h4><p>Numéro LOF : 100001/10001</p><h4>Mère: <a href="/chien/example-dam-1234569">Example Dam</a></h4><p>Numéro LOF : 100002/10002</p><button>Pedigree</button><button role="tab" aria-controls="descendants" id="desc-tab">DESCENDANCE</button><section><a href="/chien/unrelated-1234570">Unrelated grandparent</a></section><section id="descendants" role="tabpanel" hidden></section><script>document.getElementById("desc-tab").onclick=()=>{const p=document.getElementById("descendants");p.hidden=false;p.innerHTML='<p>1 descendant</p><table><tr><th>Nom</th><th>Race</th><th>Sexe</th><th>Numéro LOF</th></tr><tr><td><a href="/chien/example-child-1234571">Example Child</a></td><td>Boxer</td><td>Femelle</td><td>123457</td></tr></table>';};</script></main>`
+const sccFixtureProfile = `<main><h1>Example Boxer</h1><p>Boxer</p><p>Sexe</p><p>Mâle</p><h4>Né(e) le</h4><p>07 septembre 2020</p><h4>Numéro LOF</h4><p>123456/23456</p><h4>Identifiant</h4><p>999999999999999</p><h4>Père : <a href="/chien/example-sire-1234568">Example Sire</a></h4><p>Numéro LOF : 100001/10001</p><h4>Mère: <a href="/chien/example-dam-1234569">Example Dam</a></h4><p>Numéro LOF : 100002/10002</p><button>Pedigree</button><button role="tab" aria-controls="descendants" id="desc-tab">DESCENDANCE</button><section><a href="/chien/unrelated-1234570">Unrelated grandparent</a></section><section id="descendants" role="tabpanel" hidden></section><script>document.getElementById("desc-tab").onclick=()=>{const p=document.getElementById("descendants");p.hidden=false;p.innerHTML='<p>2 descendants</p><table><tr><th>Nom</th><th>Race</th><th>Sexe</th><th>Numéro LOF</th></tr><tr><td><a href="/chien/example-child-1234571">Example Child</a></td><td>Boxer</td><td>Femelle</td><td>123457</td></tr></table><button id="next-child">Suivant</button>';document.getElementById('next-child').onclick=()=>{p.innerHTML='<p>2 descendants</p><table><tr><th>Nom</th><th>Race</th><th>Sexe</th><th>Numéro LOF</th></tr><tr><td><a href="/chien/example-child-1234572">Second Child</a></td><td>Boxer</td><td>Mâle</td><td>123458</td></tr></table>';};};</script></main>`
 const sccFixtureResults = `<p>1 résultat</p><table><tr><th>Nom</th><th>Race</th><th>Numéro LOF</th><th>Sexe</th></tr><tr><td><a href="/chien/example-boxer-1234567">Example Boxer</a></td><td>Boxer</td><td>123456/23456</td><td>Mâle</td></tr></table>`
 const sccFixtureDescendants = `<p>2 descendants</p><table><tr><th>Nom</th><th>Sexe</th><th>Numéro LOF</th></tr><tr><td><a href="/chien/example-child-1234571">Example Child</a></td><td>Femelle</td><td>123457</td></tr><tr><td>Second Child</td><td>Mâle</td><td>123458</td></tr></table>`
 
@@ -67,6 +67,35 @@ func TestCentraleCanineOffspring(t *testing.T){
 	if _,e=sccOffspring(sccDoc(t,strings.Replace(sccFixtureDescendants,"2 descendants","3 descendants",1)),parent);e==nil{t.Fatal("incomplete offspring list accepted")}
 	if _,e=sccOffspring(sccDoc(t,strings.Replace(sccFixtureDescendants,"example-child-1234571",sccFixtureID,1)),parent);e==nil{t.Fatal("self offspring accepted")}
 }
+func TestCentraleCaninePagedOffspring(t *testing.T){
+	parent,e:=sccProfile(sccDoc(t,sccFixtureProfile),sccFixtureID)
+	if e!=nil{t.Fatal(e)}
+	page:=sccDoc(t,`<p>2 descendants</p><table><tr><th>Nom</th><th>Sexe</th><th>Race</th></tr><tr><td><a href="/chien/first-child-40">First Child</a></td><td>Femelle</td><td>Boxer</td></tr></table><button aria-label="Page suivante">Suivant</button>`)
+	if _,e:=sccRows(page,true);e==nil{t.Fatal("incomplete page accepted as complete")}
+	rows,e:=sccRowsPage(page,true,true)
+	if e!=nil||len(rows)!=1||rows[0].ID!="first-child-40"||sccNextControl(page)==nil{t.Fatalf("page %+v %v",rows,e)}
+	items,e:=sccOffspringRows(rows,parent)
+	if e!=nil||len(items)!=1||items[0].Record.Sire.ID!=parent.ID{t.Fatalf("page offspring %+v %v",items,e)}
+	if sccNextControl(sccDoc(t,`<button disabled>Suivant</button><li class="disabled"><a rel="next">Next</a></li>`))!=nil{t.Fatal("disabled paginator accepted")}
+}
+func TestCentraleCanineVerifyGroupedOffspring(t *testing.T){
+	parent:=Record{Ref:Ref{ID:sccFixtureID,Name:"Example Boxer",Registry:"LOF",Registration:"123456/23456",Sex:"M"}}
+	doc:=sccDoc(t,`<section><h2>Portée</h2><a href="/chien/other-parent-40">Other parent</a><a href="/chien/first-child-41">First Child</a><a href="/chien/first-child-41">First Child</a><a href="https://outside.example/chien/fake-42">Fake</a></section>`)
+	ids:=sccDescendantCandidates(doc,parent.ID)
+	if len(ids)!=2||ids[0]!="first-child-41"||ids[1]!="other-parent-40"{t.Fatalf("candidate links %+v",ids)}
+	child:=Record{Ref:Ref{ID:"first-child-41",Name:"First Child",Sex:"F"},URL:sccOrigin+"/chien/first-child-41",Sire:&Ref{ID:parent.ID,Name:parent.Name,Sex:"M"}}
+	item,ok:=sccVerifiedChild(child,parent)
+	if !ok||item.Record.Sire==nil||item.Record.Sire.ID!=parent.ID||item.Record.URL!=child.URL{t.Fatalf("verified child %+v %v",item,ok)}
+	child.Sire=&Ref{Name:parent.Name,Sex:"M"}
+	if _,ok:=sccVerifiedChild(child,parent);ok{t.Fatal("name-only relationship accepted")}
+	child.Sire=&Ref{ID:"different-dog-12",Name:parent.Name,Sex:"M",Registry:"LOF",Registration:parent.Registration}
+	if _,ok:=sccVerifiedChild(child,parent);ok{t.Fatal("different explicit parent ID accepted")}
+	child.Sire=&Ref{Name:parent.Name,Sex:"M",Registry:"LOF",Registration:parent.Registration}
+	if _,ok:=sccVerifiedChild(child,parent);!ok{t.Fatal("exact LOF relationship rejected")}
+	child.Sire=nil
+	child.Dam=&parent.Ref
+	if _,ok:=sccVerifiedChild(child,parent);ok{t.Fatal("contradictory parent role accepted")}
+}
 func TestCentraleCanineOptIn(t *testing.T){
 	t.Setenv("CENTRALE_CANINE_AUTHORISED","false")
 	if _,_,e:=configureRegistries(nil,sourcePacing{},sccSource);e==nil{t.Fatal("LOF Select enabled without permission")}
@@ -77,6 +106,7 @@ func TestCentraleCanineOptIn(t *testing.T){
 func TestCentraleCanineBrowserRenderedSearch(t *testing.T){
 	if os.Getenv("TEST_CHROMIUM")!="1"{t.Skip("requires isolated Chromium")}
 	var nameSearch,lofSearch,profiles atomic.Int32
+	var grouped atomic.Bool
 	server:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
 		if r.URL.Path=="/robots.txt"{w.Header().Set("Content-Type","text/plain");fmt.Fprint(w,"User-agent: *\n");return}
 		w.Header().Set("Content-Type","text/html; charset=utf-8")
@@ -85,7 +115,15 @@ func TestCentraleCanineBrowserRenderedSearch(t *testing.T){
 			if r.URL.Query().Get("name")=="Example Boxer"{nameSearch.Add(1);fmt.Fprint(w,"<main>"+sccFixtureResults+"</main>");return}
 			if r.URL.Query().Get("lof")=="123456/23456"{lofSearch.Add(1);fmt.Fprint(w,"<main>"+sccFixtureResults+"</main>");return}
 			fmt.Fprint(w,`<main><button id="name-tab">Par son nom</button><button id="lof-tab">Par son identifiant</button><form id="name-form" method="get" action="/lofselect/recherche-chien"><label>Nom du chien <input name="name" type="text"></label><button type="submit">Rechercher</button></form><form id="lof-form" method="get" action="/lofselect/recherche-chien" hidden><label>Numéro LOF <input name="lof" type="text"></label><button type="submit">Rechercher</button></form><script>document.getElementById("name-tab").onclick=()=>{document.getElementById("name-form").hidden=false;document.getElementById("lof-form").hidden=true;};document.getElementById("lof-tab").onclick=()=>{document.getElementById("name-form").hidden=true;document.getElementById("lof-form").hidden=false;};</script></main>`)
-		case sccDogPath+sccFixtureID:profiles.Add(1);fmt.Fprint(w,sccFixtureProfile)
+		case sccDogPath+sccFixtureID:
+			profiles.Add(1)
+			if grouped.Load(){
+				fmt.Fprint(w,strings.Split(sccFixtureProfile,"<script>")[0]+`<script>document.getElementById("desc-tab").onclick=()=>{const p=document.getElementById("descendants");p.hidden=false;p.innerHTML='<p>1 portée et 1 chiot</p><article><h3>Portée</h3><a href="/chien/another-parent-12">Other Parent</a><a href="/chien/grouped-child-13">Grouped Child</a></article>';};</script></main>`)
+			}else{fmt.Fprint(w,sccFixtureProfile)}
+		case "/chien/grouped-child-13":
+			fmt.Fprint(w,`<main><h1>Grouped Child</h1><p>Boxer</p><p>Sexe</p><p>Femelle</p><p>Numéro LOF : 123459</p><h4>Père : <a href="/chien/example-boxer-1234567">Example Boxer</a></h4><p>Numéro LOF : 123456/23456</p><h4>Mère : <a href="/chien/another-parent-12">Other Parent</a></h4><button>Pedigree</button></main>`)
+		case "/chien/another-parent-12":
+			fmt.Fprint(w,`<main><h1>Other Parent</h1><p>Boxer</p><p>Sexe</p><p>Femelle</p><h4>Père : <a href="/chien/unrelated-sire-14">Other Sire</a></h4><h4>Mère : <a href="/chien/unrelated-dam-15">Other Dam</a></h4><button>Pedigree</button></main>`)
 		default:http.NotFound(w,r)
 		}
 	}))
@@ -96,11 +134,15 @@ func TestCentraleCanineBrowserRenderedSearch(t *testing.T){
 	d:=Dog{Name:"Example Boxer",Registrations:[]Ref{{Registry:"LOF",Registration:"123456/23456"}}}
 	children:=map[string][]Sourced{}
 	found,e:=s.lookup(ctx,d,nil,children)
-	if e!=nil||len(found)!=1||len(children[sccFixtureID])!=1{t.Fatalf("LOF lookup %+v %+v %v",found,children,e)}
+	if e!=nil||len(found)!=1||len(children[sccFixtureID])!=2{t.Fatalf("LOF lookup %+v %+v %v",found,children,e)}
 	// Name-only fallback without descendants.
 	found,e=s.lookup(ctx,Dog{Name:"Example Boxer"},nil,nil)
 	if e!=nil||len(found)!=1{t.Fatalf("name lookup %+v %v",found,e)}
 	// Previously linked parents/offspring use their actual profile IDs rather than searching again.
 	found,e=s.lookup(ctx,d,map[string]map[string]bool{sccSource:{sccFixtureID:true}},nil)
 	if e!=nil||len(found)!=1||nameSearch.Load()!=1||lofSearch.Load()!=1||profiles.Load()!=3{t.Fatalf("known lookup %+v %v calls %d %d %d",found,e,nameSearch.Load(),lofSearch.Load(),profiles.Load())}
+	grouped.Store(true)
+	children=map[string][]Sourced{}
+	found,e=s.lookup(ctx,d,map[string]map[string]bool{sccSource:{sccFixtureID:true}},children)
+	if e!=nil||len(found)!=1||len(children[sccFixtureID])!=1||children[sccFixtureID][0].Record.ID!="grouped-child-13"{t.Fatalf("grouped offspring %+v %+v %v",found,children,e)}
 }

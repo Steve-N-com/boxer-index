@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +24,8 @@ const sccDogPath = "/chien/"
 
 var sccSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,180}-[0-9]{1,15}$`)
 var sccCount = regexp.MustCompile(`(?i)^([0-9]+)\s+(?:résultats?|chiens? trouvés?|descendants?|chiots?|chiens?)$`)
+var sccLitterCount = regexp.MustCompile(`(?i)^\d+\s+portées?\s*(?:[,;–-]|et|/)\s*(\d+)\s+chiots?$`)
+var sccPuppyCount = regexp.MustCompile(`(?i)^nombre de (?:chiots|descendants)\s*:\s*(\d+)$`)
 
 func sccProfileID(raw string, relative bool) string {
 	u, err := url.Parse(strings.TrimSpace(raw))
@@ -215,19 +218,33 @@ func sccProfile(doc *html.Node,id string)(Record,error){
 // rows are never inferred from links in recommendations or pedigree charts.
 // The recognized columns are based on the public labels; other layouts fail.
 func sccRows(doc *html.Node, descendants bool)([]Ref,error){
+	return sccRowsPage(doc,descendants,false)
+}
+
+func sccResultCount(doc *html.Node,descendants bool)(int,error){
 	count:=-1
 	for _,n:=range nodes(doc,func(n *html.Node)bool{return n.Data=="p"||n.Data=="span"||n.Data=="h2"||n.Data=="h3"||n.Data=="div"}){
 		value:=nodeText(n)
 		if strings.EqualFold(value,"Aucun résultat ne correspond à votre recherche")&&!descendants || descendants&&(strings.EqualFold(value,"Aucun descendant")||strings.EqualFold(value,"Aucune descendance")){
-			if count>0{return nil,errors.New("LOF Select conflicting result counts")};count=0;continue
+			if count>0{return -1,errors.New("LOF Select conflicting result counts")};count=0;continue
 		}
-		if m:=sccCount.FindStringSubmatch(value);len(m)==2{
-			v,e:=strconv.Atoi(m[1]);if e!=nil||v>10000{return nil,errors.New("LOF Select result limit exceeded")}
-			if count>=0&&count!=v{return nil,errors.New("LOF Select conflicting result counts")};count=v
+		m:=sccCount.FindStringSubmatch(value)
+		if descendants&&len(m)==0{m=sccLitterCount.FindStringSubmatch(value);if len(m)==0{m=sccPuppyCount.FindStringSubmatch(value)}}
+		if len(m)==2{
+			v,e:=strconv.Atoi(m[1]);if e!=nil||v>10000{return -1,errors.New("LOF Select result limit exceeded")}
+			if count>=0&&count!=v{return -1,errors.New("LOF Select conflicting result counts")};count=v
 		}
 	}
-	if count<0{return nil,errors.New("LOF Select result count not recognised")}
-	if first(doc,func(n *html.Node)bool{return (n.Data=="a"||n.Data=="button")&&(strings.EqualFold(attr(n,"rel"),"next")||strings.EqualFold(attr(n,"aria-label"),"Page suivante")||strings.EqualFold(nodeText(n),"Suivant"))&&attr(n,"aria-disabled")!="true"&&attr(n,"disabled")==""&&!hasClass(n,"disabled")})!=nil{return nil,errors.New("LOF Select paginated results; refine search")}
+	if count<0{return -1,errors.New("LOF Select result count not recognised")}
+	return count,nil
+}
+
+// A page may contain only part of the advertised list. Only the descendant
+// traversal may use this mode; directory matching still requires all results.
+func sccRowsPage(doc *html.Node, descendants, partial bool)([]Ref,error){
+	count,err:=sccResultCount(doc,descendants)
+	if err!=nil{return nil,err}
+	if !partial&&sccNextControl(doc)!=nil{return nil,errors.New("LOF Select paginated results; refine search")}
 	var refs []Ref
 	seen:=map[string]bool{}
 	total,tables:=0,0
@@ -265,7 +282,7 @@ func sccRows(doc *html.Node, descendants bool)([]Ref,error){
 			refs=append(refs,ref)
 		}
 	}
-	if total!=count||tables==0&&count!=0{return nil,errors.New("LOF Select incomplete or unrecognised result list")}
+	if (total!=count&&(!partial||total>count))||tables==0&&count!=0||count>0&&total==0{return nil,errors.New("LOF Select incomplete or unrecognised result list")}
 	return refs,nil
 }
 
@@ -302,6 +319,9 @@ func sccCandidates(rows []Ref,d Dog,q dutchQuery)(map[string]Ref,error){
 
 func sccOffspring(doc *html.Node,parent Record)([]Sourced,error){
 	rows,e:=sccRows(doc,true);if e!=nil{return nil,e}
+	return sccOffspringRows(rows,parent)
+}
+func sccOffspringRows(rows []Ref,parent Record)([]Sourced,error){
 	var children []Sourced
 	if parent.Sex!="M"&&parent.Sex!="F"&&len(rows)>0{return nil,errors.New("LOF Select selected parent sex is not known")}
 	for _,ref:=range rows{
@@ -310,10 +330,57 @@ func sccOffspring(doc *html.Node,parent Record)([]Sourced,error){
 		if sccSlug.MatchString(ref.ID){r.URL=sccOrigin+sccDogPath+ref.ID}
 		p:=parent.Ref
 		if parent.Sex=="M"{r.Sire=&p}else{r.Dam=&p}
-		if e=validateRecord(r);e!=nil{return nil,e}
+		if e:=validateRecord(r);e!=nil{return nil,e}
 		children=append(children,Sourced{Source:sccSource,Record:r})
 	}
 	return children,nil
+}
+
+// A disabled HTML button usually has a boolean attribute with no value.
+func sccNextControl(doc *html.Node)*html.Node{
+	return first(doc,func(n *html.Node)bool{
+		if n.Data!="a"&&n.Data!="button"{return false}
+		label:=strings.ToLower(strings.TrimSpace(nodeText(n)))
+		aria:=strings.ToLower(strings.TrimSpace(attr(n,"aria-label")))
+		if attr(n,"rel")!="next"&&aria!="page suivante"&&aria!="suivant"&&label!="suivant"&&label!="suivante"&&label!="voir plus"&&label!="charger plus"{return false}
+		for p:=n;p!=nil;p=p.Parent{
+			if attr(p,"aria-disabled")=="true"||hasClass(p,"disabled"){return false}
+			for _,a:=range p.Attr{if a.Key=="disabled"||a.Key=="hidden"{return false}}
+		}
+		return true
+	})
+}
+
+// Litter/card layouts may also link the other parent. Treat such links as
+// candidates, never as offspring until the candidate's own profile proves
+// a direct relationship to the selected parent.
+func sccDescendantCandidates(doc *html.Node,parentID string)[]string{
+	seen:=map[string]bool{}
+	for _,a:=range nodes(doc,func(n *html.Node)bool{return n.Data=="a"}){
+		id:=sccProfileID(attr(a,"href"),true)
+		if id!=""&&id!=parentID{seen[id]=true}
+	}
+	out:=make([]string,0,len(seen))
+	for id:=range seen{out=append(out,id)}
+	sort.Strings(out)
+	return out
+}
+func sccVerifiedChild(child,parent Record)(Sourced,bool){
+	if child.ID==parent.ID{return Sourced{},false}
+	matchesParent:=func(ref *Ref)bool{
+		if ref==nil{return false}
+		if ref.ID!=""{
+			if ref.ID!=parent.ID{return false}
+			return registrationKey(*ref)==""||registrationKey(parent.Ref)==""||registrationKey(*ref)==registrationKey(parent.Ref)
+		}
+		return registrationKey(*ref)!=""&&registrationKey(*ref)==registrationKey(parent.Ref)
+	}
+	sire,dam:=matchesParent(child.Sire),matchesParent(child.Dam)
+	if sire==dam||sire&&parent.Sex=="F"||dam&&parent.Sex=="M"{return Sourced{},false}
+	p:=parent.Ref
+	if sire{p.Sex="M";child.Sire=&p}else{p.Sex="F";child.Dam=&p}
+	if validateRecord(child)!=nil{return Sourced{},false}
+	return Sourced{Source:sccSource,Record:child},true
 }
 
 func (s *PublicRegistry) sccLookup(ctx context.Context,d Dog,ids map[string]map[string]bool,children map[string][]Sourced)([]Sourced,error){
@@ -373,13 +440,11 @@ func (s *PublicRegistry) sccLookup(ctx context.Context,d Dog,ids map[string]map[
 				e=s.browserActionNamed(ctx,"reopen-profile",func(c context.Context)error{_,err:=b.sccPage(c,item.Record.ID);return err})
 				if e!=nil{return found,e}
 			}
-			var doc *html.Node
-			e=s.browserActionNamed(ctx,"open-offspring",func(c context.Context)error{var err error;doc,err=b.sccDescendants(c,item.Record.ID);return err})
-			if e!=nil{return found,e}
 			parent:=item.Record
 			if parent.Sex==""{parent.Sex=d.Sex}
-			list,err:=sccOffspring(doc,parent);if err!=nil{return found,fmt.Errorf("LOF Select descendants: %w",err)}
+			list,err:=s.sccCollectOffspring(ctx,b,parent)
 			children[item.Record.ID]=list
+			if err!=nil{return found,fmt.Errorf("LOF Select descendants: %w",err)}
 		}
 	}
 	return found,nil
