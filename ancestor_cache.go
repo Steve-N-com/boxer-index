@@ -18,6 +18,7 @@ func (w Worker) ancestorSourceScope(ctx context.Context, q querier) (string, err
 	sources := make([]string, 0, len(w.Registries))
 	for _, registry := range w.Registries {
 		sources = append(sources, registry.Info.ID)
+		for _, catalogue := range registry.exhibitionURLs {sources = append(sources, registry.Info.ID+"="+catalogue)}
 	}
 	sort.Strings(sources)
 	return fmt.Sprintf("%d:%x", revision, sha256.Sum256(jsonBytes([]any{w.Connector.Base, w.Connector.Token, sources}))), nil
