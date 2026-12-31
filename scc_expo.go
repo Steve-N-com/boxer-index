@@ -65,7 +65,7 @@ func sccExpoProfile(page expoRendered, location string)(Record,error){
 		return r,errors.New("SCC Expo rendered Boxer profile not recognised")
 	}
 	r.Colour=expoColour(breed)
-	expoRegistration(&r,fields["numéro d'enregistrement"])
+	expoRegistration(&r.Ref,fields["numéro d'enregistrement"])
 	r.Sire,r.Dam=expoParent(fields["père"],"M"),expoParent(fields["mère"],"F")
 	r.ID=expoID(r,location,number)
 	return r,validateRecord(r)

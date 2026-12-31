@@ -160,7 +160,7 @@ func cediaRecords(doc *html.Node, location string) ([]Record,error) {
 			m:=expoNumber.FindStringSubmatch(cell)
 			if !boxer || sex=="" || len(m)!=7 { continue }
 			r:=Record{Ref:Ref{Name:strings.TrimSpace(m[2]),Sex:sex,DOB:expoDate(m[6])},Colour:colour,URL:location}
-			expoRegistration(&r,m[3]+" "+m[4])
+			expoRegistration(&r.Ref,m[3]+" "+m[4])
 			expoParents(&r,m[5]," X ")
 			r.ID=expoID(r,location,m[1])
 			if r.DOB!="" && validateRecord(r)==nil { records=append(records,r) }
@@ -189,7 +189,7 @@ func afExhibitionRecords(doc *html.Node, location string) ([]Record,error) {
 			m:=expoAFDOB.FindStringSubmatch(cells[4])
 			if sex=="" || colour=="" || len(m)!=2 {continue}
 			r:=Record{Ref:Ref{Name:cells[1],Sex:sex,DOB:expoDate(m[1])},Colour:colour,URL:location}
-			expoRegistration(&r,cells[2])
+			expoRegistration(&r.Ref,cells[2])
 			r.ID=expoID(r,location,"")
 			if r.DOB!="" {current=&r}
 			continue
@@ -305,7 +305,7 @@ func parseCediaCSV(data string)([]Record,error){
 			race:=get("race")
 			if !strings.Contains(strings.ToLower(race),"boxer") {continue}
 			r:=Record{Ref:Ref{Name:get("nomduchien"),DOB:expoDate(get("datedenaissance","naissance")),Sex:sccSex(get("sexe"))},Colour:expoColour(race)}
-			if lof:=get("lof");lof!="" {expoRegistration(&r,"LOF "+lof)}else{expoRegistration(&r,get("numerodenregistrement","livredesorigines"))}
+			if lof:=get("lof");lof!="" {expoRegistration(&r.Ref,"LOF "+lof)}else{expoRegistration(&r.Ref,get("numerodenregistrement","livredesorigines"))}
 			r.Sire,r.Dam=expoParent(get("pere"),"M"),expoParent(get("mere"),"F")
 			if registrationKey(r.Ref)=="" && r.DOB=="" {return nil,fmt.Errorf("CEDIA CSV row %d lacks registration and birth date",rowNo)}
 			r.ID=expoID(r,"csv","")
