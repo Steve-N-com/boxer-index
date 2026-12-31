@@ -136,7 +136,7 @@ func TestDutchAutomaticOffspringIntegration(t *testing.T) {
 		w.Header().Set("Content-Type", "text/html")
 		switch r.URL.Path {
 		case dutchDetails + "1":
-			fmt.Fprint(w, dutchFixture)
+			fmt.Fprint(w, dutchFixtureWithIDs())
 		case dutchDetails + "4":
 			fmt.Fprint(w, childProfile)
 		default:
@@ -193,7 +193,8 @@ func TestDutchAutomaticOffspringIntegration(t *testing.T) {
 	if childURL == 0 {
 		t.Fatal("missing individual child profile provenance")
 	}
-	if len(queries) < 2 || queries[0] != "Example Boxer" || queries[1] != "34567" {
+	// The numeric ID from the parent table makes a new search for its child unnecessary.
+	if len(queries) == 0 || queries[0] != "Example Boxer" || strings.Contains(strings.Join(queries, ","), "34567") {
 		t.Fatalf("unexpected queries %v", queries)
 	}
 }

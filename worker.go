@@ -283,7 +283,9 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		l.Warn("indexing job skipped", "reason", "lease no longer active")
 		return nil
 	}
-	if j.Direction == "down" && depthAllowed(j.Depth, current.OffspringLimit) {
+	offspringScanned := j.Direction == "down" && depthAllowed(j.Depth, current.OffspringLimit)
+	knownOffspring := 0
+	if offspringScanned {
 		for _, s := range children {
 			role := ""
 			if s.Record.Sire != nil && matches(d, *s.Record.Sire, s.Source, ids) {
@@ -331,6 +333,7 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		if e != nil {
 			return e
 		}
+		knownOffspring = len(known)
 		for _, child := range known {
 			if e = enqueue(ctx, tx, current, child, "down", j.Depth+1); e != nil {
 				return e
@@ -349,6 +352,12 @@ func (w Worker) process(ctx context.Context, j Job) error {
 	if ambiguous {
 		note = "Identity review required"
 	}
+	if offspringScanned {
+		if note != "" {
+			note += "; "
+		}
+		note += fmt.Sprintf("%d offspring candidates; %d linked offspring", len(children), knownOffspring)
+	}
 	if len(sourceWarnings) > 0 {
 		if note != "" {
 			note += "; "
@@ -363,7 +372,7 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		return e
 	}
 	if e = tx.Commit(); e != nil {return e}
-	l.Info("indexing job completed", "selected_records",len(selected),"offspring_candidates",len(children),"source_warnings",len(sourceWarnings),"ambiguous",ambiguous,"duration",time.Since(started))
+	l.Info("indexing job completed", "selected_records",len(selected),"offspring_candidates",len(children),"linked_offspring",knownOffspring,"source_warnings",len(sourceWarnings),"ambiguous",ambiguous,"duration",time.Since(started))
 	return nil
 }
 func (w Worker) Run(ctx context.Context) {

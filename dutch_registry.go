@@ -94,18 +94,31 @@ func dutchProfile(doc *html.Node, id, origin string, includeChildren bool) (Reco
 	if !includeChildren {
 		return r, nil, nil
 	}
+	offspring, err := dutchOffspring(doc, r, origin)
+	return r, offspring, err
+}
+
+// The detail page contains a hidden profile ID column in the server HTML.
+// DataTables removes it from the visible table; accept both layouts and only
+// read the dedicated offspring table (never siblings or other relatives).
+func dutchOffspring(doc *html.Node, r Record, origin string) ([]Sourced, error) {
 	table := elementID(doc, "tblNakomelingen")
 	if table == nil {
-		return r, nil, errors.New("Dutch Dog Data offspring table missing")
+		return nil, errors.New("Dutch Dog Data offspring table missing")
 	}
 	headers := nodes(table, func(n *html.Node) bool { return n.Data == "th" })
 	expected := []string{"Naam", "Stamboeknummer", "Geboortedatum", "Ras / Variëteit", "Kleur", "Geslacht"}
-	if len(headers) != len(expected) {
-		return r, nil, errors.New("Dutch Dog Data offspring table changed")
+	withID := len(headers) == len(expected)+1 && strings.EqualFold(nodeText(headers[0]), "Id")
+	offset := 0
+	if withID {
+		offset = 1
 	}
-	for i, h := range headers {
+	if len(headers) != len(expected)+offset {
+		return nil, errors.New("Dutch Dog Data offspring table changed")
+	}
+	for i, h := range headers[offset:] {
 		if nodeText(h) != expected[i] {
-			return r, nil, errors.New("Dutch Dog Data offspring columns changed")
+			return nil, errors.New("Dutch Dog Data offspring columns changed")
 		}
 	}
 	var children []Sourced
@@ -115,16 +128,28 @@ func dutchProfile(doc *html.Node, id, origin string, includeChildren bool) (Reco
 		if len(cells) == 0 {
 			continue
 		}
-		if len(cells) == 1 && attr(cells[0], "colspan") == "6" {
+		if len(cells) == 1 && (attr(cells[0], "colspan") == "6" || withID && attr(cells[0], "colspan") == "7") {
 			continue
 		}
-		if len(cells) != 6 {
-			return r, nil, errors.New("Dutch Dog Data offspring row changed")
+		if len(cells) != len(headers) {
+			return nil, errors.New("Dutch Dog Data offspring row changed")
+		}
+		profileID := ""
+		if withID {
+			profileID = nodeText(cells[0])
+			cells = cells[1:]
 		}
 		if !dutchBoxer(nodeText(cells[3])) {
 			continue
 		}
-		ref := Ref{Name: nodeText(cells[0]), DOB: registryDate(nodeText(cells[2])), Sex: registrySex(nodeText(cells[5])), ID: dutchProfileID(attr(tag(cells[0], "a"), "href"), true)}
+		linkID := dutchProfileID(attr(tag(cells[0], "a"), "href"), true)
+		if profileID != "" && (!numericID.MatchString(profileID) || linkID != "" && linkID != profileID) {
+			return nil, errors.New("Dutch Dog Data offspring profile ID invalid or conflicting")
+		}
+		if profileID == "" {
+			profileID = linkID
+		}
+		ref := Ref{Name: nodeText(cells[0]), DOB: registryDate(nodeText(cells[2])), Sex: registrySex(nodeText(cells[5])), ID: profileID}
 		dutchRegistration(&ref, nodeText(cells[1]))
 		location := r.URL + "#nav-Nakomelingen"
 		if ref.ID != "" {
@@ -147,14 +172,14 @@ func dutchProfile(doc *html.Node, id, origin string, includeChildren bool) (Reco
 			c.Dam = &p
 		}
 		if err := validateRecord(c); err != nil {
-			return r, nil, err
+			return nil, err
 		}
 		children = append(children, Sourced{Source: dutchSource, Record: c})
 		if len(children) > 10000 {
-			return r, nil, errors.New("Dutch Dog Data offspring limit exceeded")
+			return nil, errors.New("Dutch Dog Data offspring limit exceeded")
 		}
 	}
-	return r, children, nil
+	return children, nil
 }
 
 func (s *PublicRegistry) dutchLookup(ctx context.Context, d Dog, ids map[string]map[string]bool, children map[string][]Sourced) ([]Sourced, error) {
@@ -198,7 +223,7 @@ func (s *PublicRegistry) dutchLookup(ctx context.Context, d Dog, ids map[string]
 		if doc == nil {
 			return found, errors.New("Dutch Dog Data profile not found")
 		}
-		r, offspring, err := dutchProfile(doc, id, s.Origin, children != nil)
+		r, _, err := dutchProfile(doc, id, s.Origin, false)
 		if err != nil {
 			return found, err
 		}
@@ -226,6 +251,11 @@ func (s *PublicRegistry) dutchLookup(ctx context.Context, d Dog, ids map[string]
 		}
 		found = append(found, Sourced{Source: dutchSource, Record: r})
 		if children != nil {
+			// A changed offspring table should not discard a verified parent.
+			offspring, err := dutchOffspring(doc, r, s.Origin)
+			if err != nil {
+				return found, err
+			}
 			children[id] = offspring
 		}
 	}
