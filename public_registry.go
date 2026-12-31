@@ -50,9 +50,14 @@ var registryDirectory = []RegistryInfo{
 	{ID: munichSource, Name: "Boxer-Klub München — public offers", URL: munichOrigin+munichOffers, Capability: "Current puppy offer parent-name evidence; experimental, permission required"},
 	{ID: northernSource, Name: "Northern Boxer Club — UK CC Records", URL: northernOrigin+northernPath, Capability: "Chromium name search, linked parents and identifiable show-record offspring; permission required"},
 	{ID: councilSource, Name: "UK Boxer Breed Council — Heart List", URL: councilOrigin+councilPath, Capability: "Chromium name search and linked dog identities; supplementary source, permission required"},
+	{ID: cediaSource, Name: "CEDIA — exhibitions", URL: cediaOrigin, Capability: "Selected Boxer show catalogues: name/registration and parent evidence; permission required"},
+	{ID: afExhibitionSource, Name: "AFBoxer — historical exhibitions", URL: afOrigin+"/Expositions/expos.php", Capability: "Selected historical HTML catalogues: name/registration and parent evidence; permission required"},
+	{ID: sccExpoSource, Name: "SCC Expo — electronic catalogues", URL: sccExpoOrigin+"/fr-FR/Home/Catalog/", Capability: "Experimental Chromium selected public event catalogues and profiles; permission required"},
 }
 
 type PublicRegistry struct {
+	exhibitionURLs []string
+	exhibitionCache map[string]exhibitionPage
 	Info            RegistryInfo
 	Origin          string
 	Client          *http.Client
@@ -73,6 +78,7 @@ func configureRegistries(db *sql.DB, pacing sourcePacing, value string) ([]*Publ
 			continue
 		}
 		index, origin, gateID := 0, "", 0
+		var catalogueEnv string
 		switch id {
 		case "boxeren":
 			origin, gateID = "https://database.boxeren.dk", 2
@@ -112,14 +118,29 @@ func configureRegistries(db *sql.DB, pacing sourcePacing, value string) ([]*Publ
 		case councilSource:
 			if os.Getenv("UK_BOXER_BREED_COUNCIL_AUTHORISED")!="true"{return nil,nil,errors.New("UK Boxer Breed Council automated retrieval requires permission; set UK_BOXER_BREED_COUNCIL_AUTHORISED=true only after obtaining it")}
 			index,origin,gateID=15,councilOrigin,12
+		case cediaSource:
+			if os.Getenv("CEDIA_AUTHORISED")!="true" {return nil,nil,errors.New("CEDIA automated retrieval requires permission; set CEDIA_AUTHORISED=true only after obtaining it")}
+			index,origin,gateID,catalogueEnv=16,cediaOrigin,13,"CEDIA_CATALOGUES"
+		case afExhibitionSource:
+			if os.Getenv("AFBOXER_AUTHORISED")!="true" {return nil,nil,errors.New("AFBoxer automated retrieval requires permission; set AFBOXER_AUTHORISED=true only after obtaining it")}
+			index,origin,gateID,catalogueEnv=17,afOrigin,8,"AFBOXER_EXHIBITION_CATALOGUES"
+		case sccExpoSource:
+			if os.Getenv("SCC_EXPO_AUTHORISED")!="true" {return nil,nil,errors.New("SCC Expo automated retrieval requires permission; set SCC_EXPO_AUTHORISED=true only after obtaining it")}
+			index,origin,gateID,catalogueEnv=18,sccExpoOrigin,14,"SCC_EXPO_CATALOGUES"
 		default:
 			return nil, nil, fmt.Errorf("unsupported PUBLIC_REGISTRIES entry %q", id)
 		}
 		if infos[index].Enabled {
 			continue
 		}
+		var catalogues []string
+		if catalogueEnv!="" {
+			var err error
+			catalogues,err=exhibitionConfig(id,os.Getenv(catalogueEnv))
+			if err!=nil{return nil,nil,err}
+		}
 		infos[index].Enabled = true
-		result = append(result, &PublicRegistry{Info: infos[index], Origin: origin, Client: newConnector("", "").Client, Gate: &sourceGate{DB: db, Pacing: pacing, ID: gateID}})
+		result = append(result, &PublicRegistry{exhibitionURLs: catalogues, Info: infos[index], Origin: origin, Client: newConnector("", "").Client, Gate: &sourceGate{DB: db, Pacing: pacing, ID: gateID}})
 	}
 	return result, infos, nil
 }
@@ -489,6 +510,7 @@ func (s *PublicRegistry) lookup(ctx context.Context, d Dog, ids map[string]map[s
 		return s.afLookup(ctx, d, ids, children)
 	}
 	switch s.Info.ID {
+	case cediaSource,afExhibitionSource,sccExpoSource:return s.exhibitionLookup(ctx,d,ids,children)
 	case ibcSource:return s.ibcLookup(ctx,d,ids,children)
 	case munichSource:return s.munichLookup(ctx,d,ids,children)
 	case northernSource,councilSource:return s.ukLookup(ctx,d,ids,children)

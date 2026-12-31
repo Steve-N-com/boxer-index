@@ -519,7 +519,7 @@ func (a App) importFile(w http.ResponseWriter, r *http.Request) {
 	var e error
 	switch in.Format {
 	case "csv":
-		records, e = parseCSV(strings.NewReader(in.Data))
+		if in.Source == cediaSource {records,e=parseCediaCSV(in.Data)} else {records,e=parseCSV(strings.NewReader(in.Data))}
 	case "json":
 		e = json.Unmarshal([]byte(in.Data), &records)
 	default:
