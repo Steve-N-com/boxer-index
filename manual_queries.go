@@ -145,6 +145,8 @@ type manualInput struct{
 type manualPreview struct{
  Profiles []Record `json:"profiles"`
  Children []Record `json:"children"`
+ Ancestors []manualAncestor `json:"ancestors,omitempty"`
+ Warnings []string `json:"warnings,omitempty"`
  Token string `json:"token"`
 }
 
@@ -176,7 +178,7 @@ func manualLines(text string)[]string{
 }
 func manualSCCProfile(in manualInput,d Dog,location string)(Record,error){
  id:=sccProfileID(location,false)
- if in.HTML!=""{
+ if in.HTML!="" && !strings.Contains(strings.ToLower(in.Text),"générations") && !strings.Contains(strings.ToLower(in.Text),"descendance"){
   if doc,e:=html.Parse(strings.NewReader(in.HTML));e==nil{
    if rec,e:=sccProfile(doc,id);e==nil{return rec,nil}
   }
@@ -190,13 +192,19 @@ func manualSCCProfile(in manualInput,d Dog,location string)(Record,error){
    if normalize(line)!=normalize(d.Name){continue}
    active=true;b.WriteString("<h1>"+stdhtml.EscapeString(line)+"</h1>");continue
   }
+  if manualSCCSection(line){break}
+  // The full page displays a plain French colour label immediately after the breed.
+  if strings.EqualFold(line,"Fauve")||strings.EqualFold(line,"Bringé")||strings.EqualFold(line,"Blanc"){b.WriteString("<p>Robe</p>")}
   for _,cell:=range strings.Split(line,"\t"){
    b.WriteString("<p>"+stdhtml.EscapeString(strings.TrimSpace(cell))+"</p>")
   }
  }
+ if !active&&in.HTML!=""{if rich,err:=html.Parse(strings.NewReader(in.HTML));err==nil{if rec,e:=sccProfile(rich,id);e==nil{return rec,nil}}}
  if !active{return Record{},errors.New("The selected dog's name was not found on the copied profile. Copy the full profile, including its name, Boxer breed, LOF, and Père/Mère labels.")}
  doc,e:=html.Parse(strings.NewReader(b.String()));if e!=nil{return Record{},e}
- return sccProfile(doc,id)
+ rec,e:=sccProfile(doc,id)
+ if e!=nil&&in.HTML!=""{if rich,err:=html.Parse(strings.NewReader(in.HTML));err==nil{return sccProfile(rich,id)}}
+ return rec,e
 }
 
 // Browser table clipboard text preserves columns as tabs. For AFBoxer
@@ -238,29 +246,41 @@ func manualRows(in manualInput,parent Record)([]Sourced,error){
  }
  if in.HTML!=""{
   if doc,e:=html.Parse(strings.NewReader(in.HTML));e==nil{
-   if rows,e:=parse(doc);e==nil{return rows,nil}
+   var combined []Sourced
+   for _,table:=range nodes(doc,func(n *html.Node)bool{return n.Data=="table"}){
+    hasName,hasLOF:=false,false
+    for _,h:=range nodes(table,func(n *html.Node)bool{return n.Data=="th"}){switch sccLabel(nodeText(h)){case "nom","nom du chien":hasName=true;case "numéro lof","n° lof","lof":hasLOF=true}}
+    if !hasName||!hasLOF{continue}
+    var markup strings.Builder
+    if err:=html.Render(&markup,table);err!=nil{return nil,err}
+    isolated,err:=html.Parse(strings.NewReader(markup.String()));if err!=nil{return nil,err}
+    rows,err:=parse(isolated);if err!=nil{return nil,err}
+    combined=append(combined,rows...)
+   }
+   if len(combined)>0{return combined,nil}
   }
  }
  var b strings.Builder;b.WriteString("<table>")
  header:=false
  for _,line:=range manualLines(in.Text){
+  if strings.HasPrefix(strings.ToLower(line),"bilan de santé des descendants"){break}
   cells:=strings.Split(line,"\t")
-  if len(cells)<2{continue}
+  if len(cells)<2{if header{break};continue}
   if !header{
-   hasName:=false;for _,c:=range cells{if sccLabel(c)=="nom"||sccLabel(c)=="nom du chien"{hasName=true}}
-   if !hasName{continue}
+   hasName,hasLOF:=false,false;for _,c:=range cells{switch sccLabel(c){case "nom","nom du chien":hasName=true;case "numéro lof","n° lof","lof":hasLOF=true}}
+   if !hasName||!hasLOF{continue}
   }
   b.WriteString("<tr>");tagName:="td";if !header{tagName="th";header=true}
   for _,c:=range cells{b.WriteString("<"+tagName+">"+stdhtml.EscapeString(strings.TrimSpace(c))+"</"+tagName+">")}
   b.WriteString("</tr>")
  }
  b.WriteString("</table>")
- if !header{return nil,errors.New("Copy the descendants table with its Nom and Numéro LOF headers. Names alone cannot safely identify offspring.")}
+ if !header{return nil,errors.New("No named puppies were copied. The litter counts and health table list mating partners, not offspring. Open or expand each litter in Descendance and copy its named puppy list with Nom and Numéro LOF.")}
  doc,e:=html.Parse(strings.NewReader(b.String()));if e!=nil{return nil,e}
  return parse(doc)
 }
 
-func manualParse(task manualQuery,d Dog,ids map[string]map[string]bool,in manualInput,allowChildren bool)(manualPreview,error){
+func manualParse(task manualQuery,d Dog,ids map[string]map[string]bool,in manualInput,allowChildren bool, maxAncestors int)(manualPreview,error){
  out:=manualPreview{Profiles:[]Record{},Children:[]Record{}}
  if len(in.Text)+len(in.HTML)>manualMaxPaste || strings.TrimSpace(in.Text)==""&&strings.TrimSpace(in.HTML)==""{return out,errors.New("Paste visible page content (maximum 2 MB).")}
  location,e:=manualURL(task.Source,in.URL);if e!=nil{return out,e}
@@ -269,6 +289,9 @@ func manualParse(task manualQuery,d Dog,ids map[string]map[string]bool,in manual
   switch in.Mode{
   case "profile":
    rec,e:=manualSCCProfile(in,d,location);if e!=nil{return out,e}
+   chart,warning,err:=manualSCCChart(in.Text,&rec);if err!=nil{return out,err}
+   if warning!=""&&(maxAncestors<0||maxAncestors>4){out.Warnings=append(out.Warnings,warning)}
+   for _,entry:=range chart{if maxAncestors<0||manualAncestorDepth(entry.Position)<=maxAncestors{out.Ancestors=append(out.Ancestors,entry)}}
    if rec.DOB==""&&registrationKey(rec.Ref)==""&&!ids[sccSource][rec.ID]{return out,errors.New("Include the dog’s published LOF registration or date of birth to verify the profile.")}
    if !poCompatible(d,rec.Ref){return out,errors.New("The profile contradicts an existing registration, date or sex.")}
    profiles, _=exactCandidates(d,[]Sourced{{Source:sccSource,Record:rec}},ids)
@@ -276,9 +299,21 @@ func manualParse(task manualQuery,d Dog,ids map[string]map[string]bool,in manual
   case "offspring":
    if !allowChildren{return out,errors.New("Offspring indexing is not enabled at this generation.")}
    id:=sccProfileID(location,false)
-   if !ids[sccSource][id] {return out,errors.New("Paste and save the selected dog's profile first to verify this URL, then paste the Descendance table.")}
+   verified:=ids[sccSource][id]
+   fullPage:=false
+   for _,line:=range manualLines(in.Text){if strings.HasPrefix(strings.ToLower(line),"descendance")||strings.HasSuffix(strings.ToLower(line)," - descendance"){fullPage=true;break}}
+   if !verified&&!fullPage{return out,errors.New("Paste and save the selected dog's profile first to verify this URL, or paste the full Descendance page including the profile and named puppies.")}
+
    parent:=Record{Ref:Ref{ID:id,Name:d.Name,Sex:d.Sex,DOB:d.DOB},URL:location}
    for _,reg:=range d.Registrations{if normalize(reg.Registry)=="lof"{parent.Registry,parent.Registration=reg.Registry,reg.Registration;break}}
+   if fullPage {
+    rec,err:=manualSCCProfile(in,d,location);if err!=nil{return out,err}
+    candidates,_:=exactCandidates(d,[]Sourced{{Source:sccSource,Record:rec}},ids)
+    if !poCompatible(d,rec.Ref)||len(candidates)!=1||!verified&&rec.DOB==""&&registrationKey(rec.Ref)==""{return out,errors.New("The copied descendants page does not match the selected dog's known identity.")}
+    if rec.Sex==""{rec.Sex=d.Sex}
+    parent=rec
+    profiles=candidates
+   }
    rows,e:=manualRows(in,parent);if e!=nil{return out,e}
    children[""]=rows
   default:return out,errors.New("Choose profile or offspring.")
@@ -333,7 +368,9 @@ func (a App) manualSubmit(w http.ResponseWriter,r *http.Request){
  ids,e:=sourceIDs(ctx,tx,dog.ID);if e!=nil{a.fail(w,e);return}
  up:=ancestorDirection(task.Direction)&&depthAllowed(depth,root.AncestorLimit)
  down:=task.Direction=="down"&&depthAllowed(depth,root.OffspringLimit)
- preview,e:=manualParse(task,dog,ids,in,down);if e!=nil{problem(w,400,e.Error());return}
+ maxAncestors:=0
+ if up{maxAncestors=remainingAncestorDepth(root,Job{Depth:depth})}
+ preview,e:=manualParse(task,dog,ids,in,down,maxAncestors);if e!=nil{problem(w,400,e.Error());return}
  if in.Token==""{writeJSON(w,200,preview);return}
  if in.Token!=preview.Token{problem(w,409,"The preview changed. Preview the pasted content again before saving.");return}
  saved,review:=0,0
@@ -347,7 +384,19 @@ func (a App) manualSubmit(w http.ResponseWriter,r *http.Request){
   saved++
   item:=Sourced{Source:task.Source,Record:rec}
   if e=saveSourceLocations(ctx,tx,dog.ID,item,"record");e!=nil{a.fail(w,e);return}
-  if up{
+  if up&&len(preview.Ancestors)>0{
+   canonical:=map[int]int64{1:dog.ID}
+   for _,entry:=range preview.Ancestors{
+    child:=canonical[entry.Position/2];if child==0{continue}
+    role:="sire";if entry.Position%2==1{role="dam"}
+    parent,err:=addParent(ctx,tx,child,&entry.Ref,role,task.Source,rec.ID);if err!=nil{a.fail(w,err);return}
+    if parent==0{review++;continue}
+    canonical[entry.Position]=parent
+    if e=saveSourceLocations(ctx,tx,parent,item,role);e!=nil{a.fail(w,e);return}
+    if e=enqueue(ctx,tx,root,parent,task.Direction,depth+manualAncestorDepth(entry.Position));e!=nil{a.fail(w,e);return}
+    saved++
+   }
+  }else if up{
    for _,p:=range []struct{ref *Ref;role string}{{rec.Sire,"sire"},{rec.Dam,"dam"}}{
     if p.ref==nil{continue}
     parent,err:=addParent(ctx,tx,dog.ID,p.ref,p.role,task.Source,rec.ID)

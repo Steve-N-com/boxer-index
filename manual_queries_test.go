@@ -13,28 +13,28 @@ func TestManualProfileAndOffspring(t *testing.T){
  task:=manualQuery{ID:1,JobID:1,Source:sccSource,Direction:"down"}
  dog:=Dog{Name:"Example Boxer",DOB:"2020-09-07",Sex:"M",Registrations:[]Ref{{Registry:"LOF",Registration:"123456/23456"}}}
  in:=manualInput{URL:sccOrigin+sccDogPath+sccFixtureID,Mode:"profile",Text:manualSCCText}
- p,e:=manualParse(task,dog,nil,in,true)
+ p,e:=manualParse(task,dog,nil,in,true,-1)
  if e!=nil||len(p.Profiles)!=1||p.Profiles[0].Sire==nil||p.Profiles[0].Dam==nil||p.Profiles[0].Sire.Registration!="100001/10001"||p.Profiles[0].DOB!=dog.DOB{t.Fatalf("%+v %v",p,e)}
  if strings.Contains(string(jsonBytes(p)),"999999999999999"){t.Fatal("retained chip data")}
  for _,bad:=range []string{strings.Replace(manualSCCText,"123456/23456","222222/22222",1),strings.Replace(manualSCCText,"Boxer\nSexe","Poodle\nSexe",1),"Cloudflare challenge"}{
-  in.Text=bad;if _,e=manualParse(task,dog,nil,in,true);e==nil{t.Fatal("accepted invalid page")}
+  in.Text=bad;if _,e=manualParse(task,dog,nil,in,true,-1);e==nil{t.Fatal("accepted invalid page")}
  }
  in.Text="Nom\tSexe\tNuméro LOF\nExample Child\tFemelle\t123457\nSecond Child\tMâle\t123458"
  in.Mode="offspring"
- if _,e=manualParse(task,dog,nil,in,true);e==nil{t.Fatal("unverified parent URL accepted")}
+ if _,e=manualParse(task,dog,nil,in,true,-1);e==nil{t.Fatal("unverified parent URL accepted")}
  ids:=map[string]map[string]bool{sccSource:{sccFixtureID:true}}
- p,e=manualParse(task,dog,ids,in,true)
+ p,e=manualParse(task,dog,ids,in,true,-1)
  if e!=nil||len(p.Children)!=2||p.Children[0].Sire==nil||p.Children[0].Sire.ID!=sccFixtureID{t.Fatalf("%+v %v",p,e)}
- if _,e=manualParse(task,dog,ids,in,false);e==nil{t.Fatal("offspring beyond depth accepted")}
+ if _,e=manualParse(task,dog,ids,in,false,-1);e==nil{t.Fatal("offspring beyond depth accepted")}
  in.HTML=sccFixtureDescendants
- p,e=manualParse(task,dog,ids,in,true)
+ p,e=manualParse(task,dog,ids,in,true,-1)
  if e!=nil||len(p.Children)!=2{t.Fatalf("HTML %+v %v",p,e)}
 }
 func TestManualAFPlainText(t *testing.T){
  task:=manualQuery{Source:afSource,Direction:"up"}
  dog:=Dog{Name:"EXEMPLE DU PARC",Registrations:[]Ref{{Registry:"LOF",Registration:"123456"}}}
  in:=manualInput{URL:afOrigin+afLitters+"?type=portee",Mode:"listing",Text:"Portée cotée 3 pts\tNaissance le 02/12/2026\nEtalon\t(A) EXEMPLE DU PARC 123456 [AS0/PS0]\nPère de l'étalon\t...... Ancêtre du Bois\nMère de l'étalon\t...... Histoire du Parc\nLice\t(B) AUTRE CHIENNE 123457\nPère de la Lice\tInconnu\nMère de la Lice\tInconnu\nComposition portée\t4 Mâles\nTél. / mail\tprivate@example.invalid"}
- p,e:=manualParse(task,dog,nil,in,false)
+ p,e:=manualParse(task,dog,nil,in,false,-1)
  if e!=nil||len(p.Profiles)!=1||p.Profiles[0].Sire==nil||p.Profiles[0].Sire.Name!="Ancêtre du Bois"||len(p.Children)!=0{t.Fatalf("%+v %v",p,e)}
  if strings.Contains(string(jsonBytes(p)),"private@example.invalid"){t.Fatal("retained unrelated content")}
  for _,bad:=range []string{"https://www.afboxer.com.evil.example/Chiots/affiche_portee.php?type=portee","https://www.afboxer.com/Chiots/affiche_portee.php?type=portee&redirect=x","https://www.afboxer.com@evil.example/Chiots/affiche_portee.php?type=portee"}{
