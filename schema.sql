@@ -127,3 +127,22 @@ CREATE TABLE IF NOT EXISTS ancestor_cache_revision (
  id int PRIMARY KEY CHECK(id=1), revision bigint NOT NULL DEFAULT 0
 );
 INSERT INTO ancestor_cache_revision(id) VALUES(1) ON CONFLICT DO NOTHING;
+
+-- Human-assisted lookups are separate from automatic jobs. One task per
+-- selected branch/dog/direction/provider, including across scheduled runs.
+CREATE TABLE IF NOT EXISTS manual_queries (
+ id bigserial PRIMARY KEY,
+ root_id bigint NOT NULL REFERENCES roots(dog_id) ON DELETE CASCADE,
+ dog_id bigint NOT NULL REFERENCES dogs,
+ job_id bigint NOT NULL,
+ run bigint NOT NULL,
+ depth int NOT NULL CHECK(depth>=0),
+ direction text NOT NULL CHECK(direction IN ('self','up','down','up-offspring')),
+ source text NOT NULL,
+ reason text NOT NULL,
+ links jsonb NOT NULL DEFAULT '[]',
+ state text NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','done','dismissed')),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(root_id,dog_id,direction,source)
+);
+CREATE INDEX IF NOT EXISTS manual_queries_pending ON manual_queries(state,updated_at,id);

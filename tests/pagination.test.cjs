@@ -165,3 +165,21 @@ test('bulk changes submit one request regardless of page and confirm cancellatio
   await run("changeJob({dataset:{bulkJobAction:'resume'}})");
   assert.equal(elements.get('#notice').textContent, 'No eligible tasks to resume.');
 });
+
+test('manual task list is paginated and never renders raw clipboard markup', async ()=>{
+  const requested=[];
+  const {run,elements}=fixture(async url=>{
+    if(url==='/api/status')return response({manual_queries:75,conflicts:0});
+    requested.push(url);
+    return response(page(3,25,75,[{id:12,dog_id:8,name:'Example <Boxer>',source:'centrale-canine',direction:'down',state:'pending',reason:'HTTP 403'}]));
+  },'#manual');
+  await run("setListPage('manual',3,25)");
+  assert.match(requested[0],/manual-queries\?page=3&page_size=25/);
+  assert.match(elements.get('#view').innerHTML,/manual\/12/);
+  assert.match(elements.get('#view').innerHTML,/Example &lt;Boxer&gt;/);
+  const html=run("manualPreviewHTML({profiles:[{name:'<script>bad</script>',sire:{name:'Example Father'}}],children:[]})");
+  assert.doesNotMatch(html,/<script>/);
+  assert.match(html,/&lt;script&gt;bad/);
+  assert.match(html,/Example Father/);
+  assert.equal(run("manualLink('javascript:alert(1)')"),'');
+});

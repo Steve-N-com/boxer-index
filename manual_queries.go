@@ -1,0 +1,412 @@
+package main
+
+// Manual evidence travels from the user's clipboard to a bounded parser.
+// It is never executed, rendered as HTML, fetched by the application, or
+// stored verbatim. Existing identity and relationship checks remain in force.
+import (
+ "context"
+ "crypto/sha256"
+ "database/sql"
+ "encoding/json"
+ "errors"
+ "fmt"
+ stdhtml "html"
+ "net/http"
+ "net/url"
+ "sort"
+ "strings"
+ "time"
+
+ "golang.org/x/net/html"
+)
+
+const manualMaxPaste=2<<20
+
+type manualQuery struct {
+ ID int64 `json:"id"`
+ JobID int64 `json:"job_id"`
+ Run int64 `json:"run"`
+ Depth int `json:"depth"`
+ RootID int64 `json:"root_id"`
+ DogID int64 `json:"dog_id"`
+ Name string `json:"name"`
+ Direction string `json:"direction"`
+ Source string `json:"source"`
+ Reason string `json:"reason"`
+ Links []string `json:"links"`
+ State string `json:"state"`
+ Updated time.Time `json:"updated_at"`
+}
+
+const manualCols="m.id,m.job_id,m.run,m.depth,m.root_id,m.dog_id,d.name,m.direction,m.source,m.reason,m.links,m.state,m.updated_at"
+
+func manualSupported(source string)bool{
+ switch source{case sccSource,afSource,afExhibitionSource,cediaSource:return true}
+ return false
+}
+func manualLinks(ctx context.Context,q querier,s *PublicRegistry,d Dog,ids map[string]map[string]bool)[]string{
+ var links []string
+ switch s.Info.ID{
+ case sccSource:
+  for id:=range ids[sccSource]{if sccSlug.MatchString(id){links=append(links,sccOrigin+sccDogPath+id)}}
+  sort.Strings(links)
+  if seed,e:=sccSeed(ctx,q,d.ID);e==nil&&sccSlug.MatchString(seed){links=append(links,sccOrigin+sccDogPath+seed)}
+  links=append(links,sccOrigin+sccSearchPath)
+ case afSource:
+  links=append(links,afOrigin+afStuds,afOrigin+afLitters+"?type=portee",afOrigin+afLitters+"?type=saillie")
+  links=append(links,s.afExtraURLs...)
+ case cediaSource,afExhibitionSource:
+  links=append(links,s.exhibitionURLs...);links=append(links,s.archiveURLs...)
+ }
+ out:=[]string{};seen:=map[string]bool{}
+ for _,link:=range links{if safeSourceURL(link)!=""&&!seen[link]{out=append(out,link);seen[link]=true}}
+ return out
+}
+type manualFailure struct{reason string;links []string}
+type manualPageError struct{location string;err error}
+func (e *manualPageError) Error()string{return e.err.Error()}
+func (e *manualPageError) Unwrap()error{return e.err}
+func manualActionable(err error)bool{
+ if err==nil{return false}
+ if group,ok:=err.(interface{Unwrap() []error});ok{for _,part:=range group.Unwrap(){if manualActionable(part){return true}};return false}
+ return err.Error()!="exhibition archive search incomplete; remaining pages on later lookups"
+}
+func manualFailedLinks(err error,links []string)[]string{
+ var page *manualPageError
+ if errors.As(err,&page)&&safeSourceURL(page.location)!=""{
+  out:=[]string{page.location}
+  for _,link:=range links{if link!=page.location{out=append(out,link)}}
+  return out
+ }
+ return links
+}
+func pendingManual(ctx context.Context,q querier,j Job,source string)(string,bool,error){
+ var reason,state string
+ e:=q.QueryRowContext(ctx,`SELECT reason,state FROM manual_queries WHERE root_id=$1 AND dog_id=$2 AND direction=$3 AND source=$4 AND (state='pending' OR job_id=$5)`,j.RootID,j.DogID,j.Direction,source,j.ID).Scan(&reason,&state)
+ if errors.Is(e,sql.ErrNoRows){return "",false,nil}
+ if e!=nil{return "",false,e}
+ if state!="pending"{return "",true,nil}
+ return reason,true,nil
+}
+func saveManualFailures(ctx context.Context,q querier,j Job,failures map[string]manualFailure)error{
+ for source,f:=range failures{
+  reason:=f.reason
+  if chars:=[]rune(reason);len(chars)>800{reason=string(chars[:800])}
+  _,e:=q.ExecContext(ctx,`INSERT INTO manual_queries(root_id,dog_id,job_id,run,depth,direction,source,reason,links)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)
+ ON CONFLICT(root_id,dog_id,direction,source) DO UPDATE SET job_id=EXCLUDED.job_id,run=EXCLUDED.run,depth=EXCLUDED.depth,reason=EXCLUDED.reason,links=CASE WHEN manual_queries.state='pending' THEN manual_queries.links ELSE EXCLUDED.links END,state='pending',updated_at=now()
+ WHERE manual_queries.state='pending' OR manual_queries.job_id<>EXCLUDED.job_id`,j.RootID,j.DogID,j.ID,j.Run,j.Depth,j.Direction,source,reason,string(jsonBytes(f.links)))
+  if e!=nil{return e}
+ }
+ return nil
+}
+func scanManual(s interface{Scan(...any)error})(manualQuery,error){
+ var m manualQuery;var links []byte
+ e:=s.Scan(&m.ID,&m.JobID,&m.Run,&m.Depth,&m.RootID,&m.DogID,&m.Name,&m.Direction,&m.Source,&m.Reason,&links,&m.State,&m.Updated)
+ if e==nil{e=json.Unmarshal(links,&m.Links)}
+ return m,e
+}
+func manualByID(ctx context.Context,q querier,id int64)(manualQuery,error){
+ return scanManual(q.QueryRowContext(ctx,"SELECT "+manualCols+" FROM manual_queries m JOIN dogs d ON d.id=m.dog_id WHERE m.id=$1",id))
+}
+func (a App) manualList(w http.ResponseWriter,r *http.Request){
+ p,e:=parsePage(r,50);if e!=nil{problem(w,400,e.Error());return}
+ ctx:=r.Context()
+ tx,e:=a.DB.BeginTx(ctx,&sql.TxOptions{Isolation:sql.LevelRepeatableRead,ReadOnly:true});if e!=nil{a.fail(w,e);return};defer tx.Rollback()
+ var total int64
+ if e=tx.QueryRowContext(ctx,"SELECT count(*) FROM manual_queries WHERE state='pending'").Scan(&total);e!=nil{a.fail(w,e);return}
+ page:=newPage[manualQuery](p,total)
+ rows,e:=tx.QueryContext(ctx,"SELECT "+manualCols+" FROM manual_queries m JOIN dogs d ON d.id=m.dog_id WHERE m.state='pending' ORDER BY m.updated_at,m.id LIMIT $1 OFFSET $2",page.PageSize,page.offset())
+ if e!=nil{a.fail(w,e);return}
+ for rows.Next(){m,e:=scanManual(rows);if e!=nil{rows.Close();a.fail(w,e);return};page.Items=append(page.Items,m)}
+ e=rows.Err();rows.Close();if e!=nil{a.fail(w,e);return}
+ if e=tx.Commit();e!=nil{a.fail(w,e);return};writePage(w,p,page)
+}
+func (a App) manualDetail(w http.ResponseWriter,r *http.Request){
+ id,ok:=pathID(w,r);if !ok{return};ctx:=r.Context()
+ task,e:=manualByID(ctx,a.DB,id);if e!=nil{a.fail(w,e);return}
+ dog,e:=dogByID(ctx,a.DB,task.DogID);if e!=nil{a.fail(w,e);return}
+ ready:=false
+ if task.Source==sccSource&&task.Direction=="down"{
+  ids,err:=sourceIDs(ctx,a.DB,dog.ID);if err!=nil{a.fail(w,err);return}
+  for _,link:=range task.Links{if id:=sccProfileID(link,false);id!=""&&ids[sccSource][id]{ready=true;break}}
+ }
+ writeJSON(w,200,map[string]any{"task":task,"dog":dog,"ready_for_offspring":ready})
+}
+
+type manualInput struct{
+ URL string `json:"url"`
+ Text string `json:"text"`
+ HTML string `json:"html"`
+ Mode string `json:"mode"`
+ Token string `json:"token,omitempty"`
+ Finish bool `json:"finish"`
+}
+type manualPreview struct{
+ Profiles []Record `json:"profiles"`
+ Children []Record `json:"children"`
+ Token string `json:"token"`
+}
+
+func manualURL(source,raw string)(string,error){
+ raw=strings.TrimSpace(raw)
+ if source==sccSource{
+  if id:=sccProfileID(raw,false);id!=""{return sccOrigin+sccDogPath+id,nil}
+ }else if source==afSource{
+  u,e:=url.Parse(raw)
+  if e==nil&&u.Scheme=="https"&&u.Host=="www.afboxer.com"&&u.User==nil&&u.Fragment==""&&u.Opaque==""&&!u.ForceQuery&&u.RawPath==""{
+   q,err:=url.ParseQuery(u.RawQuery)
+   if err==nil{
+    if u.Path==afStuds&&len(q)==0{return u.String(),nil}
+    if u.Path==afLitters&&len(q)==1&&len(q["type"])==1&&(q.Get("type")=="portee"||q.Get("type")=="saillie"){return u.String(),nil}
+    if afExtraPath.MatchString(u.Path)&&len(q)==0{return u.String(),nil}
+   }
+  }
+ }else if source==afExhibitionSource||source==cediaSource{
+  if u,e:=exhibitionURL(source,raw);e==nil{return u.String(),nil}
+ }
+ return "",errors.New("Paste the actual supported dog profile or catalogue page URL, not a search, archive index, or external link.")
+}
+
+func manualLines(text string)[]string{
+ text=strings.ReplaceAll(strings.ReplaceAll(text,"\r\n","\n"),"\r","\n")
+ var lines []string
+ for _,l:=range strings.Split(text,"\n"){if l=strings.TrimSpace(l);l!=""{lines=append(lines,l)}}
+ return lines
+}
+func manualSCCProfile(in manualInput,d Dog,location string)(Record,error){
+ id:=sccProfileID(location,false)
+ if in.HTML!=""{
+  if doc,e:=html.Parse(strings.NewReader(in.HTML));e==nil{
+   if rec,e:=sccProfile(doc,id);e==nil{return rec,nil}
+  }
+ }
+ // Plain clipboard text loses the heading markup. Use only a line
+ // matching the selected dog as the heading and explicit French labels.
+ lines:=manualLines(in.Text)
+ var b strings.Builder;active:=false
+ for _,line:=range lines{
+  if !active{
+   if normalize(line)!=normalize(d.Name){continue}
+   active=true;b.WriteString("<h1>"+stdhtml.EscapeString(line)+"</h1>");continue
+  }
+  for _,cell:=range strings.Split(line,"\t"){
+   b.WriteString("<p>"+stdhtml.EscapeString(strings.TrimSpace(cell))+"</p>")
+  }
+ }
+ if !active{return Record{},errors.New("The selected dog's name was not found on the copied profile. Copy the full profile, including its name, Boxer breed, LOF, and Père/Mère labels.")}
+ doc,e:=html.Parse(strings.NewReader(b.String()));if e!=nil{return Record{},e}
+ return sccProfile(doc,id)
+}
+
+// Browser table clipboard text preserves columns as tabs. For AFBoxer
+// label/value pairs also accept labels and values on separate lines.
+// Never split a dog name on spaces or infer unnamed puppies.
+func manualAFDoc(text,location string)(*html.Node,error){
+ lines:=manualLines(text)
+ var b strings.Builder;b.WriteString("<table>")
+ for i:=0;i<len(lines);i++{
+  cells:=strings.Split(lines[i],"\t")
+  if len(cells)==1&&location!=afOrigin+afStuds{
+   switch afLabel(cells[0]){
+   case "etalon","lice","peredeletalon","meredeletalon","peredelalice","meredelalice":
+    if i+1<len(lines)&&!strings.Contains(lines[i+1],"\t"){i++;cells=append(cells,lines[i])}
+   }
+  }
+  b.WriteString("<tr>")
+  for _,c:=range cells{b.WriteString("<td>"+stdhtml.EscapeString(strings.TrimSpace(c))+"</td>")}
+  b.WriteString("</tr>")
+ }
+ b.WriteString("</table>")
+ return html.Parse(strings.NewReader(b.String()))
+}
+
+func manualRows(in manualInput,parent Record)([]Sourced,error){
+ // A copied descendants table can contain only the current page. The
+ // user may submit subsequent pages without completing the task.
+ parse:=func(doc *html.Node)([]Sourced,error){
+  if len(nodes(doc,func(n *html.Node)bool{return n.Data=="table"}))!=1{return nil,errors.New("Copy only the named descendants table, including its column headers.")}
+  if _,e:=sccResultCount(doc,true);e!=nil{
+   count:=0
+   for _,row:=range nodes(doc,func(n *html.Node)bool{return n.Data=="tr"}){if len(nodes(row,func(n *html.Node)bool{return n.Data=="td"}))>0{count++}}
+   body:=tag(doc,"body");if body==nil{return nil,e}
+   p:=&html.Node{Type:html.ElementNode,Data:"p"};p.AppendChild(&html.Node{Type:html.TextNode,Data:fmt.Sprintf("%d descendants",count)});body.AppendChild(p)
+  }
+  refs,e:=sccRowsPage(doc,true,true);if e!=nil{return nil,e}
+  for _,ref:=range refs{if registrationKey(ref)==""&&ref.ID==""{return nil,errors.New("An offspring has no explicit identity.")}}
+  return sccOffspringRows(refs,parent)
+ }
+ if in.HTML!=""{
+  if doc,e:=html.Parse(strings.NewReader(in.HTML));e==nil{
+   if rows,e:=parse(doc);e==nil{return rows,nil}
+  }
+ }
+ var b strings.Builder;b.WriteString("<table>")
+ header:=false
+ for _,line:=range manualLines(in.Text){
+  cells:=strings.Split(line,"\t")
+  if len(cells)<2{continue}
+  if !header{
+   hasName:=false;for _,c:=range cells{if sccLabel(c)=="nom"||sccLabel(c)=="nom du chien"{hasName=true}}
+   if !hasName{continue}
+  }
+  b.WriteString("<tr>");tagName:="td";if !header{tagName="th";header=true}
+  for _,c:=range cells{b.WriteString("<"+tagName+">"+stdhtml.EscapeString(strings.TrimSpace(c))+"</"+tagName+">")}
+  b.WriteString("</tr>")
+ }
+ b.WriteString("</table>")
+ if !header{return nil,errors.New("Copy the descendants table with its Nom and Numéro LOF headers. Names alone cannot safely identify offspring.")}
+ doc,e:=html.Parse(strings.NewReader(b.String()));if e!=nil{return nil,e}
+ return parse(doc)
+}
+
+func manualParse(task manualQuery,d Dog,ids map[string]map[string]bool,in manualInput,allowChildren bool)(manualPreview,error){
+ out:=manualPreview{Profiles:[]Record{},Children:[]Record{}}
+ if len(in.Text)+len(in.HTML)>manualMaxPaste || strings.TrimSpace(in.Text)==""&&strings.TrimSpace(in.HTML)==""{return out,errors.New("Paste visible page content (maximum 2 MB).")}
+ location,e:=manualURL(task.Source,in.URL);if e!=nil{return out,e}
+ var profiles []Sourced;children:=map[string][]Sourced{}
+ if task.Source==sccSource{
+  switch in.Mode{
+  case "profile":
+   rec,e:=manualSCCProfile(in,d,location);if e!=nil{return out,e}
+   if rec.DOB==""&&registrationKey(rec.Ref)==""&&!ids[sccSource][rec.ID]{return out,errors.New("Include the dog’s published LOF registration or date of birth to verify the profile.")}
+   if !poCompatible(d,rec.Ref){return out,errors.New("The profile contradicts an existing registration, date or sex.")}
+   profiles, _=exactCandidates(d,[]Sourced{{Source:sccSource,Record:rec}},ids)
+   if len(profiles)!=1{return out,errors.New("The pasted profile does not match the selected dog by its known identity.")}
+  case "offspring":
+   if !allowChildren{return out,errors.New("Offspring indexing is not enabled at this generation.")}
+   id:=sccProfileID(location,false)
+   if !ids[sccSource][id] {return out,errors.New("Paste and save the selected dog's profile first to verify this URL, then paste the Descendance table.")}
+   parent:=Record{Ref:Ref{ID:id,Name:d.Name,Sex:d.Sex,DOB:d.DOB},URL:location}
+   for _,reg:=range d.Registrations{if normalize(reg.Registry)=="lof"{parent.Registry,parent.Registration=reg.Registry,reg.Registration;break}}
+   rows,e:=manualRows(in,parent);if e!=nil{return out,e}
+   children[""]=rows
+  default:return out,errors.New("Choose profile or offspring.")
+  }
+ }else{
+  var records []Record
+  parser:=func(doc *html.Node)([]Record,error){
+   switch task.Source{
+   case afSource:if location==afOrigin+afStuds{return afStudRecords(doc,location)};return afLitterRecords(doc,location)
+   case afExhibitionSource:return afExhibitionRecords(doc,location)
+   case cediaSource:return cediaRecords(doc,location)
+   }
+   return nil,errors.New("Manual parsing is not available for this source.")
+  }
+  if in.HTML!=""{if doc,err:=html.Parse(strings.NewReader(in.HTML));err==nil{records,e=parser(doc)}else{e=err}}
+  if len(records)==0{
+   doc,err:=manualAFDoc(in.Text,location);if err!=nil{return out,err}
+   records,e=parser(doc)
+  }
+  if e!=nil{return out,e}
+  var dest map[string][]Sourced;if allowChildren{dest=children}
+  if task.Source==afSource{profiles,e=afSelect(d,ids,records,dest,true)}else{profiles,e=exhibitionSelect(task.Source,d,ids,records,dest,true)}
+  if e!=nil{return out,e}
+ }
+ for _,p:=range profiles{out.Profiles=append(out.Profiles,p.Record)}
+ seen:=map[string]bool{}
+ for _,list:=range children{for _,item:=range list{
+  key:=string(jsonBytes(item.Record));if !seen[key]{seen[key]=true;out.Children=append(out.Children,item.Record)}
+ }}
+ sort.Slice(out.Profiles,func(i,j int)bool{return string(jsonBytes(out.Profiles[i]))<string(jsonBytes(out.Profiles[j]))})
+ sort.Slice(out.Children,func(i,j int)bool{return string(jsonBytes(out.Children[i]))<string(jsonBytes(out.Children[j]))})
+ if len(out.Profiles)+len(out.Children)==0{return out,errors.New("No identifiable records for this dog found in the copied page. Check the URL and paste the relevant profile or table; dismiss the task if the dog is absent.")}
+ if len(out.Profiles)+len(out.Children)>1000{return out,errors.New("Too many matching records; paste one page at a time.")}
+ out.Token=fmt.Sprintf("%x",sha256.Sum256(jsonBytes([]any{task.ID,task.JobID,d,out,in.Finish})))
+ return out,nil
+}
+
+func (a App) manualSubmit(w http.ResponseWriter,r *http.Request){
+ id,ok:=pathID(w,r);if !ok{return}
+ var in manualInput;if !decode(w,r,&in){return}
+ ctx:=r.Context()
+ tx,e:=a.DB.BeginTx(ctx,nil);if e!=nil{a.fail(w,e);return};defer tx.Rollback()
+ if e=lock(ctx,tx);e!=nil{a.fail(w,e);return}
+ task,e:=manualByID(ctx,tx,id);if e!=nil{a.fail(w,e);return}
+ if task.State!="pending"{problem(w,409,"This manual task is no longer pending.");return}
+ root,e:=getRoot(ctx,tx,task.RootID);if e!=nil{a.fail(w,e);return}
+ var state string
+ if e=tx.QueryRowContext(ctx,"SELECT COALESCE((SELECT state FROM jobs WHERE id=$1),'obsolete')",task.JobID).Scan(&state);e!=nil{a.fail(w,e);return}
+ depth:=task.Depth
+ if !root.Enabled||root.Run!=task.Run||state=="cancelled"||state=="obsolete"{problem(w,409,"The indexing run changed or was cancelled. Refresh the root and wait for its current manual task, or dismiss this task.");return}
+ dog,e:=dogByID(ctx,tx,task.DogID);if e!=nil{a.fail(w,e);return}
+ ids,e:=sourceIDs(ctx,tx,dog.ID);if e!=nil{a.fail(w,e);return}
+ up:=ancestorDirection(task.Direction)&&depthAllowed(depth,root.AncestorLimit)
+ down:=task.Direction=="down"&&depthAllowed(depth,root.OffspringLimit)
+ preview,e:=manualParse(task,dog,ids,in,down);if e!=nil{problem(w,400,e.Error());return}
+ if in.Token==""{writeJSON(w,200,preview);return}
+ if in.Token!=preview.Token{problem(w,409,"The preview changed. Preview the pasted content again before saving.");return}
+ saved,review:=0,0
+ for _,rec:=range preview.Profiles{
+  _,e=storeRecord(ctx,tx,task.Source,rec,dog.ID)
+  if errors.Is(e,errConflict){
+   if e=conflict(ctx,tx,dog.ID,task.Source,rec.ID,"conflicting manual dog identity",rec);e!=nil{a.fail(w,e);return}
+   review++;continue
+  }
+  if e!=nil{a.fail(w,e);return}
+  saved++
+  item:=Sourced{Source:task.Source,Record:rec}
+  if e=saveSourceLocations(ctx,tx,dog.ID,item,"record");e!=nil{a.fail(w,e);return}
+  if up{
+   for _,p:=range []struct{ref *Ref;role string}{{rec.Sire,"sire"},{rec.Dam,"dam"}}{
+    if p.ref==nil{continue}
+    parent,err:=addParent(ctx,tx,dog.ID,p.ref,p.role,task.Source,rec.ID)
+    if err!=nil{a.fail(w,err);return}
+    if parent==0{review++;continue}
+    if e=saveSourceLocations(ctx,tx,parent,item,p.role);e!=nil{a.fail(w,e);return}
+    if e=enqueue(ctx,tx,root,parent,task.Direction,depth+1);e!=nil{a.fail(w,e);return}
+   }
+  }
+ }
+ dog,e=dogByID(ctx,tx,dog.ID);if e!=nil{a.fail(w,e);return}
+ ids,e=sourceIDs(ctx,tx,dog.ID);if e!=nil{a.fail(w,e);return}
+ if down{
+  for _,rec:=range preview.Children{
+   role:=""
+   if rec.Sire!=nil&&matches(dog,*rec.Sire,task.Source,ids){role="sire"}
+   if rec.Dam!=nil&&matches(dog,*rec.Dam,task.Source,ids){if role==""{role="dam"}else{role=""}}
+   if role==""{
+    if e=conflict(ctx,tx,dog.ID,task.Source,rec.ID,"unverified offspring relationship",rec);e!=nil{a.fail(w,e);return}
+    review++;continue
+   }
+   child,err:=storeRecord(ctx,tx,task.Source,rec,0)
+   if errors.Is(err,errConflict){
+    if e=conflict(ctx,tx,dog.ID,task.Source,rec.ID,"conflicting offspring identity",rec);e!=nil{a.fail(w,e);return}
+    review++;continue
+   }
+   if err!=nil{a.fail(w,err);return}
+   item:=Sourced{Source:task.Source,Record:rec}
+   if e=saveSourceLocations(ctx,tx,child,item,"record");e!=nil{a.fail(w,e);return}
+   e=setParent(ctx,tx,child,dog.ID,role,task.Source,rec.ID,rec)
+   if errors.Is(e,errConflict){review++;continue}
+   if e!=nil{a.fail(w,e);return}
+   saved++
+   if e=saveSourceLocations(ctx,tx,dog.ID,item,role);e!=nil{a.fail(w,e);return}
+   if e=enqueue(ctx,tx,root,child,"down",depth+1);e!=nil{a.fail(w,e);return}
+   if root.OffspringAncestors{if e=enqueue(ctx,tx,root,child,"up-offspring",0);e!=nil{a.fail(w,e);return}}
+  }
+ }
+ if e=invalidateAncestorSearch(ctx,tx,dog.ID);e!=nil{a.fail(w,e);return}
+ // Retain the verified actual page URL so the next pasted table can
+ // use the same profile without asking the user to enter it again.
+ links:=task.Links
+ if location,err:=manualURL(task.Source,in.URL);err==nil{
+  links=[]string{location};for _,link:=range task.Links{if link!=location{links=append(links,link)}}
+ }
+ newState:="pending";if in.Finish{newState="done"}
+ if _,e=tx.ExecContext(ctx,"UPDATE manual_queries SET state=$2,links=$3::jsonb,updated_at=now() WHERE id=$1 AND state='pending'",id,newState,string(jsonBytes(links)));e!=nil{a.fail(w,e);return}
+ if e=tx.Commit();e!=nil{a.fail(w,e);return}
+ logger(ctx).Info("manual query evidence saved","manual_id",id,"source",task.Source,"records",saved,"review",review,"finished",in.Finish)
+ writeJSON(w,200,map[string]any{"saved":saved,"review":review,"finished":in.Finish})
+}
+func (a App) manualDismiss(w http.ResponseWriter,r *http.Request){
+ id,ok:=pathID(w,r);if !ok{return}
+ var in struct{};if !decode(w,r,&in){return}
+ ctx:=r.Context()
+ tx,e:=a.DB.BeginTx(ctx,nil);if e!=nil{a.fail(w,e);return};defer tx.Rollback()
+ if e=lock(ctx,tx);e!=nil{a.fail(w,e);return}
+ res,e:=tx.ExecContext(ctx,"UPDATE manual_queries SET state='dismissed',updated_at=now() WHERE id=$1 AND state='pending'",id)
+ if e!=nil{a.fail(w,e);return};n,e:=res.RowsAffected();if e!=nil{a.fail(w,e);return}
+ if n==0{problem(w,409,"This task is no longer pending.");return}
+ if e=tx.Commit();e!=nil{a.fail(w,e);return};writeJSON(w,200,map[string]bool{"ok":true})
+}

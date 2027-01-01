@@ -232,10 +232,10 @@ func (s *PublicRegistry) afPage(ctx context.Context, path string, q url.Values, 
 		return page.records,nil
 	}
 	doc,e := s.get(ctx,path,q)
-	if e != nil { return nil,e }
+	if e != nil { return nil,&manualPageError{location:afOrigin+key,err:e} }
 	var records []Record
 	if studs { records,e=afStudRecords(doc,afOrigin+key) } else { records,e=afLitterRecords(doc,afOrigin+key) }
-	if e != nil { return nil,&afListingParseError{err:e} }
+	if e != nil { return nil,&manualPageError{location:afOrigin+key,err:&afListingParseError{err:e}} }
 	if s.afCache == nil { s.afCache=map[string]afPage{} }
 	s.afCache[key]=afPage{records:records,until:time.Now().Add(15*time.Minute)}
 	return records,nil
