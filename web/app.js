@@ -175,6 +175,9 @@ function mountManual(data){
  };
 }
 function rootCards(roots){return roots.length?'<div class="root-list">'+roots.map(r=>'<article class="root-card"><div class="root-top"><div><h2>'+dogLink(r.dog_id,r.name)+'</h2><p class="help">Next refresh: '+esc(r.enabled?date(r.next_run):'Paused')+'</p></div><div class="actions">'+pill(r.enabled?'enabled':'paused')+'<button class="secondary" data-edit="'+r.dog_id+'">Configure</button><button class="secondary" data-refresh="'+r.dog_id+'" '+(r.enabled?'':'disabled')+'>↻ Index now</button></div></div><div class="root-specs"><div><small>Ancestors</small><strong>'+esc(r.ancestors?gen(r.ancestor_limit):'Off')+'</strong></div><div><small>Offspring</small><strong>'+esc(r.offspring?gen(r.offspring_limit):'Off')+'</strong></div><div><small>Refresh interval</small><strong>'+r.refresh_hours+' hours</strong></div></div></article>').join('')+'</div>':empty('No indexing roots yet. Add a Boxer to start building your pedigree database.')}
+function sourceRelationLabel(relation){
+ return ({record:'Direct record',sire:'Referenced as sire',dam:'Referenced as dam',disputed_sire:'Disputed sire report (indexed sire retained)',disputed_dam:'Disputed dam report (indexed dam retained)'})[relation]||'Source evidence';
+}
 function renderSourceLocations(container,locations){
  if(!locations.length){container.textContent='No source links or filenames recorded yet. Older file imports can be reimported to capture their filenames.';container.className='empty';return}
  const wrap=document.createElement('div');wrap.className='tablewrap';
@@ -184,7 +187,7 @@ function renderSourceLocations(container,locations){
  for(const item of locations){
   const row=body.insertRow(),source=row.insertCell(),evidence=row.insertCell(),location=row.insertCell();
   source.textContent=item.source+' / '+item.source_id;
-  const relation=item.relation==='record'?'Direct record':item.relation==='sire'?'Referenced as sire':'Referenced as dam';
+  const relation=sourceRelationLabel(item.relation);
   evidence.textContent=relation+(item.kind==='lookup'?' · API lookup':item.kind==='file'?' · File':' · Online record');
   location.className='source-location';
   if(item.kind==='file'){location.textContent=item.location;continue}
@@ -203,14 +206,20 @@ function reviewEvidence(e){
  for(const f of e.files||[])links.push('<span class="source-tag">'+esc(f)+'</span>');
  return '<div class="review-evidence"><strong>'+esc(e.source)+'</strong>'+(e.source_id?' / '+esc(e.source_id):'')+(e.value?'<div>'+esc(e.value)+'</div>':'')+(links.length?'<div class="actions">'+links.join('')+'</div>':'')+'</div>';
 }
+function reviewCandidate(c,e){
+ const base=reviewEvidence(e);
+ const button=(choice,label)=>'<button type="button" class="'+(choice==='merge'?'primary':'secondary')+'" data-review="'+Number(c.id)+'" data-choice="'+choice+'" data-token="'+esc(c.token)+'" data-candidate="'+Number(e.candidate)+'">'+label+'</button>';
+ if(e.decision)return '<div class="review-candidate">'+base+'<p class="help"><strong>'+esc(e.decision==='merge'?'Merged into indexed dog':'Kept separate')+'</strong> · '+dogLink(e.target_dog_id,'Dog #'+e.target_dog_id)+'</p></div>';
+ return '<div class="review-candidate">'+base+'<div class="actions">'+(e.can_merge?button('merge','Merge data into indexed dog'):'')+(e.can_separate?button('separate',e.target_dog_id?'Keep as separate existing dog':'Create separate dog'):'')+'</div>'+(e.target_dog_id?'<p class="help">Existing match: '+dogLink(e.target_dog_id,'Dog #'+e.target_dog_id)+'</p>':'')+(e.blocked?'<p class="help">'+esc(e.blocked)+'</p>':'')+'</div>';
+}
 function reviewCard(c){
  const sources=items=>(items||[]).map(reviewEvidence).join('');
  const field=({name:'Registered name',dob:'Date of birth',sex:'Sex',colour:'Coat colour',registration:'Registration number',sire:'Sire (father)',dam:'Dam (mother)'})[c.field];
  const label=v=>c.field==='sex'?({M:'Male',F:'Female'})[v]||v:v;
  const compare=c.current||c.incoming?'<div class="review-choices"><div class="review-choice"><h4>Currently indexed</h4><strong class="review-value">'+esc(label(c.current)||'Not recorded')+'</strong>'+sources(c.current_sources)+'</div><div class="review-choice"><h4>Reported by source</h4><strong class="review-value">'+esc(label(c.incoming)||'See candidates below')+'</strong>'+sources(c.incoming_sources)+'</div></div>':'';
- const candidates=(c.candidates||[]).length?'<h4>Search candidates</h4>'+sources(c.candidates):'';
- const choice=c.field&&c.token?'<div class="actions review-actions"><button class="secondary" data-review="'+c.id+'" data-choice="current" data-token="'+esc(c.token)+'">Keep indexed value</button>'+(c.can_accept?'<button class="primary" data-review="'+c.id+'" data-choice="incoming" data-token="'+esc(c.token)+'">Use '+esc(c.source)+' value</button>':'<span class="help">Changing to this value is not safe without additional identity evidence.</span>')+'</div>':'<div class="actions"><button class="secondary" data-ack="'+c.id+'">Dismiss without changing data</button></div>';
- return '<article class="conflict"><h3>'+esc(field||c.reason)+'</h3><div class="actions">'+pill('review')+(c.dog_id?dogLink(c.dog_id,c.dog_name||'Dog #'+c.dog_id):'')+'<span class="source-tag">'+esc(c.source)+' / '+esc(c.source_id)+'</span></div><p>'+esc(c.explanation)+'</p>'+compare+candidates+choice+'<details><summary>Raw source evidence</summary><pre>'+esc(JSON.stringify(c.payload,null,2))+'</pre></details></article>';
+ const candidates=(c.candidates||[]).length?'<h4>Search candidates</h4>'+c.candidates.map(e=>reviewCandidate(c,e)).join(''):'';
+ const choice=c.field&&c.token?'<div class="actions review-actions"><button class="secondary" data-review="'+c.id+'" data-choice="current" data-token="'+esc(c.token)+'">Keep indexed value</button>'+(c.can_keep_source?'<button class="secondary" data-review="'+c.id+'" data-choice="current_with_source" data-token="'+esc(c.token)+'">Keep indexed value + add source link</button>':'')+(c.can_accept?'<button class="primary" data-review="'+c.id+'" data-choice="incoming" data-token="'+esc(c.token)+'">Use '+esc(c.source)+' value</button>':'<span class="help">Changing to this value is not safe without additional identity evidence.</span>')+'</div>':'<div class="actions"><button class="secondary" data-ack="'+c.id+'">Dismiss without changing data</button></div>';
+ return '<article class="conflict"><h3>'+esc(field||c.reason)+'</h3><div class="actions">'+pill('review')+(c.dog_id?dogLink(c.dog_id,c.dog_name||'Dog #'+c.dog_id):'')+'<span class="source-tag">'+esc(c.source)+' / '+esc(c.source_id)+'</span></div><p>'+esc(c.explanation)+'</p>'+compare+candidates+choice+'<details><summary>Raw source evidence</summary><div class="review-choices review-raw"><div class="review-choice"><h4>Currently indexed</h4><p class="help">Canonical dog and stored observations</p><pre>'+esc(c.current_raw?JSON.stringify(c.current_raw,null,2):'No indexed evidence recorded.')+'</pre></div><div class="review-choice"><h4>Reported by source</h4><p class="help">Original conflict payload</p><pre>'+esc(JSON.stringify(c.payload,null,2))+'</pre></div></div></details></article>';
 }
 async function render(){
  if(typeof pedigree!=='undefined')pedigree.dispose();
@@ -309,7 +318,15 @@ document.addEventListener('click',async ev=>{
   else if(b.dataset.jobAction||b.dataset.bulkJobAction){await changeJob(b)}
   else if(b.dataset.copyQuery){await navigator.clipboard.writeText(b.dataset.copyQuery);notice('Copied to clipboard.')}
   else if(b.dataset.manualDismiss){if(!window.confirm('Dismiss all pending requests for this dog and registry without saving? A later scheduled run may discover them again.'))return;b.disabled=true;await api('manual-queries/'+Number(b.dataset.manualDismiss)+'/dismiss',{});notice('Manual query dismissed.');if(location.hash.includes('/'))location.hash='#manual';else await render()}
-  else if(b.dataset.review){b.disabled=true;await api('conflicts/'+b.dataset.review+'/resolve',{choice:b.dataset.choice,token:b.dataset.token});notice(b.dataset.choice==='incoming'?'Source value saved.':'Indexed value retained.');await render()}
+  else if(b.dataset.review){
+   const choice=b.dataset.choice,body={choice,token:b.dataset.token};
+   if(choice==='merge'||choice==='separate'){
+    if(!window.confirm(choice==='merge'?'Confirm this source candidate is the same dog and import its data? Existing conflicting values will remain subject to review.':'Confirm this candidate is a different dog? Its data will be stored separately, using an existing match if one exists.'))return;
+    body.candidate=Number(b.dataset.candidate);
+   }
+   b.disabled=true;const result=await api('conflicts/'+b.dataset.review+'/resolve',body);
+   notice(choice==='merge'?'Candidate data merged into indexed dog.':choice==='separate'?'Candidate kept as separate dog #'+result.dog_id+'.':choice==='incoming'?'Source value saved.':choice==='current_with_source'?'Indexed parent retained; disputed source link saved.':'Indexed value retained.');await render()
+  }
   else if(b.dataset.ack){await api('conflicts/'+b.dataset.ack+'/ack',{});notice('Conflict acknowledged; no records were merged.');await render()}
   else if(b.dataset.list&&b.dataset.page){await setListPage(b.dataset.list,Number(b.dataset.page))}
   else if(b.id==='search-button')await searchDogs();

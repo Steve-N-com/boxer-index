@@ -66,6 +66,12 @@ CREATE TABLE IF NOT EXISTS source_locations (
  location text NOT NULL,
  PRIMARY KEY(dog_id,source,source_id,kind,relation,location)
 );
+-- Disputed parent reports are retained as source links on the child,
+-- not as evidence supporting the currently accepted parent relationship.
+ALTER TABLE source_locations DROP CONSTRAINT IF EXISTS source_locations_relation_check;
+ALTER TABLE source_locations ADD CONSTRAINT source_locations_relation_check
+ CHECK(relation IN ('record','sire','dam','disputed_sire','disputed_dam'));
+CREATE INDEX IF NOT EXISTS source_locations_source_id ON source_locations(source,source_id);
 -- Earlier versions already retained explicit URLs in observation payloads.
 -- The API additionally validates URLs before returning them as clickable links.
 INSERT INTO source_locations(dog_id,source,source_id,kind,relation,location)
@@ -178,3 +184,16 @@ CREATE OR REPLACE VIEW manual_query_coverage AS
   ELSE ''
  END AS coverage
  FROM manual_queries m JOIN dogs d ON d.id=m.dog_id JOIN roots r ON r.dog_id=m.root_id;
+
+-- Human identity decisions apply to a particular candidate profile and
+-- selected dog. Remember the identity fields so changed reports can be reviewed.
+CREATE TABLE IF NOT EXISTS conflict_identity_decisions (
+ dog_id bigint NOT NULL REFERENCES dogs,
+ source text NOT NULL,
+ source_id text NOT NULL,
+ ref jsonb NOT NULL,
+ decision text NOT NULL CHECK(decision IN ('merge','separate')),
+ target_id bigint NOT NULL REFERENCES dogs,
+ decided_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(dog_id,source,source_id)
+);

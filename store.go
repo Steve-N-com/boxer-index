@@ -71,12 +71,9 @@ func idsFor(ctx context.Context, q querier, query string, args ...any) ([]int64,
 	return ids, rows.Err()
 }
 
-// Resolve only by explicit source identity, registry identity, or exact name + birth date.
-// preferred is an already selected dog, used only after the caller validates candidate uniqueness.
-func resolve(ctx context.Context, tx *sql.Tx, source string, r Ref, preferred int64) (int64, error) {
-	if e := validRef(r); e != nil {
-		return 0, e
-	}
+// Find existing canonical identities without changing any data. Used both
+// by normal resolution and by the explicit candidate review.
+func identityOwners(ctx context.Context,q querier,source string,r Ref)(map[int64]bool,error){
 	set := map[int64]bool{}
 	add := func(ids []int64) {
 		for _, id := range ids {
@@ -87,32 +84,32 @@ func resolve(ctx context.Context, tx *sql.Tx, source string, r Ref, preferred in
 		var ids []int64
 		var e error
 		if source==wdSource && wdStableID(r.ID)!="" {
-			ids,e=idsFor(ctx,tx,"SELECT DISTINCT dog_id FROM observations WHERE source=$1 AND split_part(source_id,'/',1)=$2",source,wdStableID(r.ID))
+			ids,e=idsFor(ctx,q,"SELECT DISTINCT dog_id FROM observations WHERE source=$1 AND split_part(source_id,'/',1)=$2",source,wdStableID(r.ID))
 		}else{
-			ids,e=idsFor(ctx,tx,"SELECT dog_id FROM observations WHERE source=$1 AND source_id=$2",source,r.ID)
+			ids,e=idsFor(ctx,q,"SELECT dog_id FROM observations WHERE source=$1 AND source_id=$2",source,r.ID)
 		}
 		if e != nil {
-			return 0, e
+			return nil, e
 		}
 		add(ids)
 	}
 	if registrationKey(r) != "" {
-		ids, e := idsFor(ctx, tx, "SELECT dog_id FROM registrations WHERE registry=$1 AND number=$2", normalize(r.Registry), normalize(r.Registration))
+		ids, e := idsFor(ctx, q, "SELECT dog_id FROM registrations WHERE registry=$1 AND number=$2", normalize(r.Registry), normalize(r.Registration))
 		if e != nil {
-			return 0, e
+			return nil, e
 		}
 		add(ids)
 	}
 	if len(set) == 0 && r.DOB != "" {
-		ids, e := idsFor(ctx, tx, `SELECT id FROM dogs WHERE norm=$1 AND dob=$2::date AND (sex='' OR $3='' OR sex=$3)`, normalize(r.Name), r.DOB, r.Sex)
+		ids, e := idsFor(ctx, q, `SELECT id FROM dogs WHERE norm=$1 AND dob=$2::date AND (sex='' OR $3='' OR sex=$3)`, normalize(r.Name), r.DOB, r.Sex)
 		if e != nil {
-			return 0, e
+			return nil, e
 		}
 		// Distinct numbers from the same registry are contrary evidence, not aliases.
 		for _, id := range ids {
-			d, e := dogByID(ctx, tx, id)
+			d, e := dogByID(ctx, q, id)
 			if e != nil {
-				return 0, e
+				return nil, e
 			}
 			ok := true
 			for _, reg := range d.Registrations {
@@ -125,6 +122,14 @@ func resolve(ctx context.Context, tx *sql.Tx, source string, r Ref, preferred in
 			}
 		}
 	}
+ return set,nil
+}
+
+// Resolve only by explicit source identity, registry identity, or exact name + birth date.
+// preferred is an already selected dog, used only after the caller validates candidate uniqueness.
+func resolve(ctx context.Context, tx *sql.Tx, source string, r Ref, preferred int64) (int64, error) {
+ if e:=validRef(r);e!=nil{return 0,e}
+ set,e:=identityOwners(ctx,tx,source,r);if e!=nil{return 0,e}
 	if preferred != 0 {
 		set[preferred] = true
 	}

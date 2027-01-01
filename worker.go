@@ -192,9 +192,6 @@ func (w Worker) process(ctx context.Context, j Job) error {
 	for _, registry := range w.Registries {
 		lookupRegistry(registry, d, ids)
 	}
-	selected, ambiguous := exactCandidates(d, all, ids)
-	l.Info("identity matching completed", "candidates",len(all),"selected",len(selected),"ambiguous",ambiguous)
-	if ambiguous { l.Warn("identity review required") }
 	// Resolve identity first before looking for descendants, which may depend on newly
 	// discovered registrations. A second lookup is performed inside this job after commit.
 	tx, e := w.DB.BeginTx(ctx, nil)
@@ -225,6 +222,14 @@ func (w Worker) process(ctx context.Context, j Job) error {
 	// conservative candidate matcher refuses to import their full record.
 	knownDog,e:=dogByID(ctx,tx,d.ID)
 	if e!=nil{return e}
+ // Human decisions may have changed while the external requests were open.
+ d=knownDog
+ ids,e=sourceIDs(ctx,tx,d.ID);if e!=nil{return e}
+ all,e=excludeSeparateIdentity(ctx,tx,d.ID,all);if e!=nil{return e}
+	selected, ambiguous := exactCandidates(d, all, ids)
+	l.Info("identity matching completed", "candidates",len(all),"selected",len(selected),"ambiguous",ambiguous)
+	if ambiguous { l.Warn("identity review required") }
+
 	unanchored:=false
 	for _,s:=range all {
 		anchored,err:=reviewAnchor(ctx,tx,d.ID,s.Source,s.Record.Ref)
@@ -387,6 +392,7 @@ func (w Worker) process(ctx context.Context, j Job) error {
 	offspringScanned := j.Direction == "down" && depthAllowed(j.Depth, current.OffspringLimit)
 	knownOffspring := 0
 	if offspringScanned {
+  second,e=excludeSeparateIdentity(ctx,tx,d.ID,second);if e!=nil{return e}
 		for _, item := range second {
 			_, e = storeRecord(ctx, tx, item.Source, item.Record, d.ID)
 			if errors.Is(e, errConflict) {
