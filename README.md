@@ -139,7 +139,7 @@ Logs are kept by your Docker logging driver; rotate/retain them according to you
 
 ## Source import formats
 
-JSON is an array of records:
+A JSON file may contain a single dog object or an array of records:
 
 ```json
 [
@@ -158,9 +158,9 @@ JSON is an array of records:
 ]
 ```
 
-Each record needs a stable source-specific ID and a name; a parent needs a name and preferably the corresponding stable source ID or registry + registration. Other fields are optional. Dates use YYYY-MM-DD. Sex is M, F or empty. Registry and registration must be supplied together. Don't invent identifiers for missing dogs. Import one source under a stable source name; source ID uniqueness is scoped to the source.
+Each record needs a name; a parent needs a name and preferably its actual stable source ID or registry + registration. Other fields are optional. Dates use YYYY-MM-DD. Sex is M, F or empty. Registry and registration must be supplied together. Supply actual source IDs whenever known. File imports generate a deterministic local ID for a missing or blank record ID, preferring registry + registration, then normalized name + date of birth. If neither is available, the ID is a fingerprint of all supplied record fields (it changes if those sparse facts are edited). Local IDs are not official registration numbers or proof of a dog's identity. No IDs are invented for parent references. Identical records imported under the same source name reuse their generated IDs; changing the identity fields can generate a different catalogue record, so use a stable explicit ID for updates in that case. Existing explicit IDs are preserved. Import one source under a stable source name; source ID uniqueness is scoped to the source. The UI reports generated IDs and invalid JSON or validation errors by record and field where possible.
 
-CSV uses `id,name,registry,registration,dob,sex,colour,url` and optional `sire_id,sire_name,sire_registry,sire_registration,sire_dob,sire_sex,dam_id,dam_name,dam_registry,dam_registration,dam_dob,dam_sex` columns. See the included samples. Uploads are incremental upserts, not replacement snapshots; deleted source rows are not inferred. JSON/CSV are implemented; PDF/OCR, Excel and OPSX are not yet implemented. Use an authorised conversion to CSV first. Upload limit: 20 MiB JSON body, 50,000 rows, smaller batches recommended. The source catalogue stores the uploaded source data locally, including unselected dogs, in order to support lookups; it is excluded from canonical dog listings. If even local staging of unrelated dogs is undesirable, use a curated file or the remote adapter instead.
+CSV uses `id,name,registry,registration,dob,sex,colour,url` (only the `name` column is required) and optional `sire_id,sire_name,sire_registry,sire_registration,sire_dob,sire_sex,dam_id,dam_name,dam_registry,dam_registration,dam_dob,dam_sex` columns. See the included samples. Uploads are incremental upserts, not replacement snapshots; deleted source rows are not inferred. JSON/CSV are implemented; PDF/OCR, Excel and OPSX are not yet implemented. Use an authorised conversion to CSV first. Upload limit: 20 MiB JSON body, 50,000 rows, smaller batches recommended. The source catalogue stores the uploaded source data locally, including unselected dogs, in order to support lookups; it is excluded from canonical dog listings. If even local staging of unrelated dogs is undesirable, use a curated file or the remote adapter instead.
 
 ### Manual registry queries
 

@@ -323,7 +323,7 @@ func parseCediaCSV(data string)([]Record,error){
 		header,e:=c.Read();if e!=nil {continue}
 		index:=map[string]int{}
 		for i,h:=range header {index[afLabel(h)]=i}
-		if _,ok:=index["id"];ok {if _,ok:=index["name"];ok && delimiter==',' {return parseCSV(strings.NewReader(data))}}
+		if _,ok:=index["name"];ok && delimiter==',' {return parseCSV(strings.NewReader(data))}
 		if _,ok:=index["race"];!ok {continue}
 		if _,ok:=index["nomduchien"];!ok {continue}
 		var records []Record

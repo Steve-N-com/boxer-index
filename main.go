@@ -537,7 +537,7 @@ func (a App) importFile(w http.ResponseWriter, r *http.Request) {
 	case "csv":
 		if in.Source == cediaSource {records,e=parseCediaCSV(in.Data)} else {records,e=parseCSV(strings.NewReader(in.Data))}
 	case "json":
-		e = json.Unmarshal([]byte(in.Data), &records)
+		records, e = parseCatalogueJSON(in.Data)
 	default:
 		e = errors.New("format must be csv or json")
 	}
@@ -549,15 +549,10 @@ func (a App) importFile(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, e.Error())
 		return
 	}
-	if len(records) == 0 || len(records) > 50000 {
-		problem(w, 400, "Import requires 1–50000 records")
+	generated, e := prepareCatalogueRecords(records)
+	if e != nil {
+		problem(w, 400, e.Error())
 		return
-	}
-	for i, rec := range records {
-		if e = validateRecord(rec); e != nil {
-			problem(w, 400, fmt.Sprintf("Record %d: %v", i+1, e))
-			return
-		}
 	}
 	filename, e := sourceFilename(in.Filename)
 	if e != nil {
@@ -579,8 +574,8 @@ func (a App) importFile(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, e)
 		return
 	}
-	slog.Info("catalogue import committed", "records", len(records), "format", in.Format)
-	writeJSON(w, 200, map[string]int{"count": len(records)})
+	slog.Info("catalogue import committed", "records", len(records), "generated_ids", generated, "format", in.Format)
+	writeJSON(w, 200, map[string]int{"count": len(records), "generated_ids": generated})
 }
 func main() {
 	service := "app"

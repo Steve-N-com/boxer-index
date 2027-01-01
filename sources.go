@@ -181,7 +181,7 @@ func parseCSV(r io.Reader) ([]Record, error) {
 	for i, h := range header {
 		idx[strings.TrimSpace(strings.ToLower(strings.TrimPrefix(h, "\ufeff")))] = i
 	}
-	for _, k := range []string{"id", "name"} {
+	for _, k := range []string{"name"} {
 		if _, ok := idx[k]; !ok {
 			return nil, fmt.Errorf("missing column %s", k)
 		}
