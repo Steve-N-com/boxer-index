@@ -415,3 +415,61 @@ test('conflict review offers every reported value, preserves evidence and blocks
   assert.match(html,/Identity not verified/);
   assert.doesNotMatch(html,/data-option="[14]"/);
 });
+
+test('review hash restores combined filters and requests the matching page from the server', async () => {
+  const requests=[];
+  const {run,elements}=fixture(async url=>{
+    requests.push(url);
+    if(url==='/api/status')return response({conflicts:250});
+    return response({...page(2,25,30,[]),types:['conflicting sire','conflicting colour']});
+  },'#review?q=Over+The+Moon&type=conflicting+sire&page=2');
+  await run('render()');
+  const url=new URL(requests.at(-1),'https://example.invalid');
+  assert.equal(url.pathname,'/api/conflicts');
+  assert.equal(url.searchParams.get('q'),'Over The Moon');
+  assert.equal(url.searchParams.get('type'),'conflicting sire');
+  assert.equal(url.searchParams.get('page'),'2');
+  const html=elements.get('#view').innerHTML;
+  assert.match(html,/value="Over The Moon"/);
+  assert.match(html,/value="conflicting sire" selected/);
+  assert.match(html,/value="conflicting colour"/);
+  assert.match(html,/No unresolved conflicts match these filters/);
+  assert.match(html,/Review conflicts pagination/);
+  assert.match(html,/href="#review">Clear filters/);
+  await run("setListPage('review',1,50)");
+  assert.equal(run('location.hash'),'#review?q=Over+The+Moon&type=conflicting+sire&page_size=50');
+});
+
+test('applying review filters resets the page and retains the chosen type and name', async () => {
+  const {run,elements}=fixture(()=>{throw Error('unexpected network request')},'#review?q=Old&page=7&page_size=50');
+  elements.set('#review-search',{value:"  D'Artagnan & Co.  "});
+  elements.set('#review-type',{value:'conflicting colour'});
+  await run('applyReviewFilters()');
+  const state=JSON.parse(run('JSON.stringify(reviewFilters(location.hash))'));
+  assert.deepEqual(state,{query:"D'Artagnan & Co.",type:'conflicting colour',page:1,size:50});
+});
+
+test('dog detail links only unresolved conflicts and safely encodes the dog name', async()=>{
+  let pending=3;
+  const name="D'Artagnan & Co. / Boxer?";
+  const {run,elements}=fixture(async url=>{
+    if(url==='/api/status')return response({conflicts:8});
+    assert.equal(url,'/api/dogs/8');
+    return response({dog:{id:8,name,registrations:[]},parents:{},children:[],observations:[],source_locations:[],pending_conflicts:pending});
+  },'#dog/8');
+  elements.set('#source-locations',{});
+  await run('render()');
+  const link=elements.get('#view').innerHTML.match(/href="(#review\?[^"]+)">Conflicts \(3\)/);
+  assert.ok(link);
+  assert.equal(new URLSearchParams(link[1].split('?')[1]).get('q'),name);
+  pending=0;
+  await run('render()');
+  assert.doesNotMatch(elements.get('#view').innerHTML,/>Conflicts \(/);
+});
+
+test('a type that has no outstanding conflicts stays selected until cleared',()=>{
+  const {run}=fixture(()=>{throw Error('unexpected network request')});
+  const html=run("reviewFilterForm({query:'',type:'conflicting dam'},['conflicting sire'])");
+  assert.match(html,/value="conflicting dam" selected/);
+  assert.match(html,/value="conflicting sire"/);
+});

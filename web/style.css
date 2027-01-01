@@ -80,3 +80,8 @@ body.pedigree-fullscreen-active{overflow:hidden}
 .queue-bulk-actions .help{margin:0}
 
 .review-candidate{border:1px solid var(--border);border-radius:8px;padding:12px;margin:10px 0}.review-candidate .review-evidence{margin-top:0}.review-raw pre{margin-bottom:0;max-height:420px;white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* Search controls wrap rather than squeeze the name and type fields. */
+.review-filters{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.review-filters .field{flex:1 1 220px;min-width:0;margin:0}
+.review-filters .actions{min-height:40px}

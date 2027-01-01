@@ -292,7 +292,12 @@ func (a App) detail(w http.ResponseWriter, r *http.Request) {
 	}
 	wdID,e:=wdSeed(ctx,a.DB,id)
 	if e!=nil{a.fail(w,e);return}
-	writeJSON(w, 200, map[string]any{"working_dog_url":wdProfileURL(wdID),"centrale_canine_url": sccURL, "chiens_de_france_url": cdfURL, "dutch_dog_data_url": seedURL, "dog": d, "parents": parents, "children": children, "observations": observations, "source_locations": locations, "root": root})
+	var pendingConflicts int64
+	if e = a.DB.QueryRowContext(ctx, "SELECT count(*) FROM conflicts WHERE dog_id=$1 AND NOT resolved", id).Scan(&pendingConflicts); e != nil {
+		a.fail(w, e)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"pending_conflicts": pendingConflicts, "working_dog_url":wdProfileURL(wdID),"centrale_canine_url": sccURL, "chiens_de_france_url": cdfURL, "dutch_dog_data_url": seedURL, "dog": d, "parents": parents, "children": children, "observations": observations, "source_locations": locations, "root": root})
 }
 func (a App) roots(w http.ResponseWriter, r *http.Request) {
 	rows, e := a.DB.QueryContext(r.Context(), "SELECT "+rootCols+" FROM roots r JOIN dogs d ON d.id=r.dog_id ORDER BY d.name")
@@ -465,19 +470,21 @@ func (a App) jobs(w http.ResponseWriter, r *http.Request) {
 	writePage(w, p, result)
 }
 func (a App) conflicts(w http.ResponseWriter, r *http.Request) {
-	ctx:=r.Context()
-	rows,e:=a.DB.QueryContext(ctx,"SELECT "+reviewCols+" FROM conflicts WHERE NOT resolved ORDER BY created_at DESC LIMIT 200")
-	if e!=nil{a.fail(w,e);return}
-	list:=[]reviewItem{}
-	for rows.Next(){
-		c,e:=scanReview(rows)
-		if e!=nil{rows.Close();a.fail(w,e);return}
-		list=append(list,c)
+	p, e := parsePage(r, 200)
+	if e != nil {
+		problem(w, 400, e.Error())
+		return
 	}
-	e=rows.Err();rows.Close()
-	if e!=nil{a.fail(w,e);return}
-	for i:=range list{if e=prepareReview(ctx,a.DB,&list[i]);e!=nil{a.fail(w,e);return}}
-	writeJSON(w,200,list)
+	result, e := listConflicts(r.Context(), a.DB, r.URL.Query().Get("q"), r.URL.Query().Get("type"), p)
+	if e != nil {
+		a.fail(w, e)
+		return
+	}
+	if p.legacy {
+		writeJSON(w, 200, result.Items)
+		return
+	}
+	writeJSON(w, 200, result)
 }
 func (a App) ack(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)

@@ -23,7 +23,7 @@ function pagination(result,kind){
  const page=Number(result.page),size=Number(result.page_size),total=Number(result.total),pages=Number(result.total_pages);
  const first=total?(page-1)*size+1:0,last=Math.min(page*size,total);
  const button=(label,n,disabled)=>'<button type="button" class="secondary" data-list="'+kind+'" data-page="'+n+'"'+(disabled?' disabled':'')+'>'+label+'</button>';
- return '<div class="pagination" role="navigation" aria-label="'+(kind==='dogs'?'Dog list':kind==='manual'?'Manual queries':'Indexing queue')+' pagination">'+
+ return '<div class="pagination" role="navigation" aria-label="'+(kind==='dogs'?'Dog list':kind==='manual'?'Manual queries':kind==='review'?'Review conflicts':'Indexing queue')+' pagination">'+
  '<span class="pagination-count" role="status">'+(total?'Showing '+first.toLocaleString()+'–'+last.toLocaleString()+' of '+total.toLocaleString():'0 results')+'</span>'+
  '<div class="pagination-controls">'+button('First',1,page<=1)+button('Previous',page-1,page<=1)+
  '<label class="page-jump">Page <input type="number" required min="1" max="'+pages+'" value="'+page+'" data-page-jump="'+kind+'" aria-label="Page number"> of '+pages.toLocaleString()+'</label>'+
@@ -31,6 +31,10 @@ function pagination(result,kind){
  '<label class="page-size">Per page <select data-page-size="'+kind+'" aria-label="Results per page">'+[25,50,100,200].map(n=>'<option value="'+n+'"'+(n===size?' selected':'')+'>'+n+'</option>').join('')+'</select></label></div></div>';
 }
 async function setListPage(kind,page,size){
+ if(kind==='review'){
+  const state=reviewFilters(location.hash);
+  return navigateReview({...state,page,size:size??state.size});
+ }
  const state=kind==='dogs'?dogList:kind==='manual'?manualList:queueList;
  state.page=page;
  if(size!==undefined)state.size=size;
@@ -212,6 +216,48 @@ function reviewCandidate(c,e){
  if(e.decision)return '<div class="review-candidate">'+base+'<p class="help"><strong>'+esc(e.decision==='merge'?'Merged into indexed dog':'Kept separate')+'</strong> · '+dogLink(e.target_dog_id,'Dog #'+e.target_dog_id)+'</p></div>';
  return '<div class="review-candidate">'+base+'<div class="actions">'+(e.can_merge?button('merge','Merge data into indexed dog'):'')+(e.can_separate?button('separate',e.target_dog_id?'Keep as separate existing dog':'Create separate dog'):'')+'</div>'+(e.target_dog_id?'<p class="help">Existing match: '+dogLink(e.target_dog_id,'Dog #'+e.target_dog_id)+'</p>':'')+(e.blocked?'<p class="help">'+esc(e.blocked)+'</p>':'')+'</div>';
 }
+// Store the filters in the hash so dog links, reloads and Back/Forward
+// all restore the same review. Only send actual filter values to the API.
+function reviewFilters(hash){
+ const params=new URLSearchParams(hash.split('?')[1]||'');
+ const page=Number(params.get('page')||1),size=Number(params.get('page_size')||25);
+ return {query:params.get('q')||'',type:params.get('type')||'',page:Number.isSafeInteger(page)&&page>0?page:1,size:[25,50,100,200].includes(size)?size:25};
+}
+function reviewQuery(state){
+ const params=new URLSearchParams(pageQuery(state,state.query));
+ if(state.type)params.set('type',state.type);
+ return params.toString();
+}
+function reviewHash(state){
+ const params=new URLSearchParams();
+ if(state.query)params.set('q',state.query);
+ if(state.type)params.set('type',state.type);
+ if(state.page>1)params.set('page',String(state.page));
+ if(state.size!==25)params.set('page_size',String(state.size));
+ return '#review'+(params.toString()?'?'+params.toString():'');
+}
+function navigateReview(state){
+ const hash=reviewHash(state);
+ if(location.hash===hash)return render();
+ location.hash=hash;
+}
+function applyReviewFilters(){
+ const state=reviewFilters(location.hash);
+ return navigateReview({...state,query:$('#review-search').value.trim(),type:$('#review-type').value,page:1});
+}
+function dogConflictsLink(d,count){
+ return Number(count)>0?'<a class="secondary" href="'+esc(reviewHash({query:d.name,type:'',page:1,size:25}))+'">Conflicts ('+Number(count)+')</a>':'';
+}
+function reviewFilterForm(state,types){
+ // A selected type may have disappeared after resolving its last conflict.
+ // Retain it until the user explicitly changes or clears the filter.
+ const available=[...new Set([...(types||[]),...(state.type?[state.type]:[])])].sort();
+ return '<form id="review-filter-form" class="review-filters"><div class="field"><label for="review-search">Dog name</label><input id="review-search" type="search" value="'+esc(state.query)+'" placeholder="Search dog name"></div><div class="field"><label for="review-type">Conflict type</label><select id="review-type"><option value="">All conflict types</option>'+available.map(type=>'<option value="'+esc(type)+'"'+(type===state.type?' selected':'')+'>'+esc(type.charAt(0).toUpperCase()+type.slice(1))+'</option>').join('')+'</select></div><div class="actions"><button class="secondary" type="submit">Search</button><a class="quiet" href="#review">Clear filters</a></div></form>';
+}
+function reviewPage(state,result){
+ const filtered=state.query||state.type;
+ return pageHead('Review conflicts','Compare the indexed value with every available source report and choose which value to keep. Unverified identities and invalid pedigree links cannot be accepted automatically.')+'<div class="panel">'+reviewFilterForm(state,result.types)+(result.items.length?result.items.map(reviewCard).join(''):empty(filtered?'No unresolved conflicts match these filters.':'No unresolved conflicts.'))+pagination(result,'review')+'</div>';
+}
 function reviewCard(c){
  const sources=items=>(items||[]).map(reviewEvidence).join('');
  const field=({name:'Registered name',dob:'Date of birth',sex:'Sex',colour:'Coat colour',registration:'Registration number',sire:'Sire (father)',dam:'Dam (mother)'})[c.field];
@@ -223,11 +269,11 @@ function reviewCard(c){
  const candidates=(c.candidates||[]).length?'<h4>Search candidates</h4>'+c.candidates.map(e=>reviewCandidate(c,e)).join(''):'';
  const mergeDog=c.reason==='conflicting dog identity'&&c.token?(c.can_merge_dog?'<div class="actions review-actions"><button type="button" class="primary" data-review="'+Number(c.id)+'" data-choice="merge_dog" data-token="'+esc(c.token)+'" data-merge-from="'+Number(c.merge_from||0)+'">Merge data into indexed dog</button>'+(c.merge_from?'<span class="help">Consolidate existing '+dogLink(c.merge_from,'Dog #'+c.merge_from)+' into this dog.</span>':'')+'</div>'+(c.merge_warning?'<p class="help">'+esc(c.merge_warning)+'</p>':''):(c.merge_blocked?'<p class="help">Merge unavailable: '+esc(c.merge_blocked)+'</p>':'')):'';
  const choice=c.field&&c.token?'<div class="actions review-actions">'+(options.length&&c.current?valueButton(0,'Keep indexed value'):'<button class="secondary" data-review="'+c.id+'" data-choice="current" data-token="'+esc(c.token)+'">Keep indexed value</button>')+(c.can_keep_source?'<button class="secondary" data-review="'+c.id+'" data-choice="current_with_source" data-token="'+esc(c.token)+'">Keep indexed value + add source link</button>':'')+(options.length?'':c.can_accept?'<button class="primary" data-review="'+c.id+'" data-choice="incoming" data-token="'+esc(c.token)+'">Use '+esc(c.source)+' value</button>':'<span class="help">Changing to this value is not safe without additional identity evidence.</span>')+'</div>':'<div class="actions"><button class="secondary" data-ack="'+c.id+'">Dismiss without changing data</button></div>';
- return '<article class="conflict"><h3>'+esc(field||c.reason)+'</h3><div class="actions">'+pill('review')+(c.dog_id?dogLink(c.dog_id,c.dog_name||'Dog #'+c.dog_id):'')+'<span class="source-tag">'+esc(c.source)+' / '+esc(c.source_id)+'</span></div><p>'+esc(c.explanation)+'</p>'+compare+allValues+candidates+mergeDog+choice+'<details><summary>Raw source evidence</summary><div class="review-choices review-raw"><div class="review-choice"><h4>Currently indexed</h4><p class="help">Canonical dog and stored observations</p><pre>'+esc(c.current_raw?JSON.stringify(c.current_raw,null,2):'No indexed evidence recorded.')+'</pre></div><div class="review-choice"><h4>Reported by source</h4><p class="help">Original conflict payload</p><pre>'+esc(JSON.stringify(c.payload,null,2))+'</pre></div></div></details></article>';
+ return '<article class="conflict"><h3>'+esc(field||c.reason)+'</h3><div class="actions">'+pill('review')+(field&&c.reason==='conflicting dog identity'?'<span class="source-tag">'+esc(c.reason)+'</span>':'')+(c.dog_id?dogLink(c.dog_id,c.dog_name||'Dog #'+c.dog_id):'')+'<span class="source-tag">'+esc(c.source)+' / '+esc(c.source_id)+'</span></div><p>'+esc(c.explanation)+'</p>'+compare+allValues+candidates+mergeDog+choice+'<details><summary>Raw source evidence</summary><div class="review-choices review-raw"><div class="review-choice"><h4>Currently indexed</h4><p class="help">Canonical dog and stored observations</p><pre>'+esc(c.current_raw?JSON.stringify(c.current_raw,null,2):'No indexed evidence recorded.')+'</pre></div><div class="review-choice"><h4>Reported by source</h4><p class="help">Original conflict payload</p><pre>'+esc(JSON.stringify(c.payload,null,2))+'</pre></div></div></details></article>';
 }
 async function render(){
  if(typeof pedigree!=='undefined')pedigree.dispose();
- const token=++viewToken,hash=location.hash.slice(1)||'overview',page=hash.split('/')[0],target=$('#view');
+ const token=++viewToken,hash=location.hash.slice(1)||'overview',page=hash.split(/[/?]/)[0],target=$('#view');
  const section=page==='dog'||page==='manual-dog'?'dogs':page;
  const titles={overview:'Overview',dogs:'Dogs',roots:'Indexing roots',pedigree:'Pedigree',sources:'Data sources',jobs:'Indexing queue',manual:'Manual queries',review:'Review conflicts'};
  document.querySelectorAll('nav a').forEach(el=>el.classList.toggle('active',el.dataset.nav===section));
@@ -247,7 +293,7 @@ async function render(){
   }else if(page==='dog'){
    const id=Number(hash.split('/')[1]);const data=await api('dogs/'+id);if(token!==viewToken)return;const d=data.dog;sourceLocations=data.source_locations||[];
    const node=(p,role)=>p?'<a class="tree-node" href="#dog/'+p.id+'"><small>'+role+'</small><strong>'+esc(p.name)+'</strong><small>'+esc(p.dob||'Unknown birth date')+'</small></a>':'<div class="tree-node"><small>'+role+'</small><strong>Unknown</strong></div>';
-   html=pageHead(d.name,'Dog #'+d.id+' · '+(d.sex==='M'?'Male':d.sex==='F'?'Female':'Unknown sex'),'<div class="actions"><a class="secondary" href="#pedigree/'+d.id+'">Visualize pedigree</a><a class="secondary" href="#manual-dog/'+Number(d.id)+'">Add manual query data</a><button class="primary" data-edit="'+d.id+'">'+(data.root?'Configure indexing':'Index this dog')+'</button></div>')+
+   html=pageHead(d.name,'Dog #'+d.id+' · '+(d.sex==='M'?'Male':d.sex==='F'?'Female':'Unknown sex'),'<div class="actions"><a class="secondary" href="#pedigree/'+d.id+'">Visualize pedigree</a><a class="secondary" href="#manual-dog/'+Number(d.id)+'">Add manual query data</a>'+dogConflictsLink(d,data.pending_conflicts)+'<button class="primary" data-edit="'+d.id+'">'+(data.root?'Configure indexing':'Index this dog')+'</button></div>')+
    '<div class="grid2"><div class="panel"><h2>Dog details</h2><div class="detail-grid"><div><small>Date of birth</small>'+esc(d.dob||'Unknown')+'</div><div><small>Colour</small>'+esc(d.colour||'Unknown')+'</div></div><h2>Registrations</h2>'+ (d.registrations.length?table(['Registry','Number'],d.registrations.map(r=>[esc(r.registry.toUpperCase()),esc(r.registration.toUpperCase())])):empty('No verified registration'))+'</div>'+
    '<div class="panel"><h2>Parentage</h2><p class="sub">Select a parent to continue through the pedigree.</p><div class="parent-tree"><div class="tree-node current"><small>Selected dog</small><strong>'+esc(d.name)+'</strong></div><div class="connector"></div><div class="tree-parents">'+node(data.parents.sire,'Sire')+node(data.parents.dam,'Dam')+'</div></div></div></div>'+
    '<div class="panel"><h2>Indexed offspring ('+data.children.length+')</h2>'+(data.children.length?table(['Name','Birth date','Sex'],data.children.map(x=>[dogLink(x.id,x.name),esc(x.dob||'—'),esc(x.sex||'—')])):empty('No indexed offspring. Enable offspring indexing to look for descendants.'))+'</div>'+
@@ -273,8 +319,9 @@ async function render(){
    if(id){manualData=await api('manual-queries/'+id);if(token!==viewToken)return;html=manualDetailPage(manualData)}
    else{const tasks=await api('manual-queries?'+pageQuery(manualList)+(manualList.includeCovered?'&include_covered=true':''));if(token!==viewToken)return;manualList.page=tasks.page;html=pageHead('Manual queries','Complete failed lookups where additional pedigree or offspring evidence may be needed. Requests for the same dog and registry are combined.','<button type="button" class="secondary" id="manual-refresh">↻ Refresh</button>')+'<div class="panel"><div class="field"><label class="check"><input type="checkbox" id="manual-include-covered" '+(manualList.includeCovered?'checked':'')+'> Show already covered queries</label><p class="help">Requests with both parents already indexed or enough profile identity at a generation limit are hidden by default. Offspring searches remain visible when more children could exist. Unresolved conflicts remain visible.</p></div>'+(tasks.items.length?tasks.items.map(manualCard).join(''):empty(manualList.includeCovered?'No pending manual queries.':'No manual queries requiring additional data.'))+pagination(tasks,'manual')+'</div>'}
   }else if(page==='review'){
-   const rows=await api('conflicts');if(token!==viewToken)return;
-   html=pageHead('Review conflicts','Compare the indexed value with every available source report and choose which value to keep. Unverified identities and invalid pedigree links cannot be accepted automatically.')+'<div class="panel">'+(rows.length?rows.map(reviewCard).join(''):empty('No unresolved conflicts.'))+'</div>';
+   const state=reviewFilters(location.hash);
+   const result=await api('conflicts?'+reviewQuery(state));if(token!==viewToken)return;
+   html=reviewPage(state,result);
   }else{html=pageHead('Page not found','Choose a page from the navigation.')}
   if(token!==viewToken)return;target.innerHTML=html;if(sourceLocations!==null)renderSourceLocations($('#source-locations'),sourceLocations);
   if(page==='pedigree'){await pedigree.mount(hash,token)}
@@ -342,7 +389,8 @@ document.addEventListener('click',async ev=>{
 });
 document.addEventListener('change',async ev=>{
  const el=ev.target;
- if(el.id==='manual-include-covered'){manualList.includeCovered=el.checked;manualList.page=1;await render()}
+ if(el.id==='review-type'){await applyReviewFilters()}
+ else if(el.id==='manual-include-covered'){manualList.includeCovered=el.checked;manualList.page=1;await render()}
  else if(el.dataset.pageSize){await setListPage(el.dataset.pageSize,1,Number(el.value))}
  else if(el.dataset.pageJump){
   const page=Number(el.value);
@@ -358,6 +406,7 @@ document.addEventListener('keydown',ev=>{
  if(ev.key==='Enter'&&ev.target.dataset.pageJump){ev.preventDefault();ev.target.blur()}
 });
 document.addEventListener('submit',async ev=>{
+ if(ev.target.id==='review-filter-form'){ev.preventDefault();await applyReviewFilters();return}
  if(ev.target.id!=='import-form')return;ev.preventDefault();const b=ev.target.querySelector('button');b.disabled=true;
  try{const file=$('#source-file').files[0];if(!file)throw Error('Choose a file');if(file.size>15*1024*1024)throw Error('File too large; split it into smaller batches');const format=file.name.toLowerCase().endsWith('.csv')?'csv':'json';const result=await api('import',{source:$('#source-name').value.trim(),format,filename:file.name,data:await file.text()});notice(result.count+' source records imported.'+(result.generated_ids?' Generated local IDs for '+result.generated_ids+' records.':'')+' Refresh an indexing root to index matching records.');await render()}catch(e){notice(e.message,true)}finally{b.disabled=false}
 });
