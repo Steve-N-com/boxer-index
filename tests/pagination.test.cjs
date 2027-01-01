@@ -188,3 +188,12 @@ test('manual task list is paginated and never renders raw clipboard markup', asy
   }
   assert.equal(run("manualLink('javascript:alert(1)')"),'');
 });
+
+test('manual full-page preview shows ancestor generations and escaped warnings',()=>{
+  const {run}=fixture(async()=>response({}),'#manual');
+  const html=run("manualPreviewHTML({profiles:[{name:'Root'}],ancestors:[{position:2,dog:{name:'Father'}},{position:4,dog:{name:'Grandfather'}}],warnings:['Incomplete <chart>']})");
+  assert.match(html,/Ancestor · generation 1/);
+  assert.match(html,/Ancestor · generation 2/);
+  assert.match(html,/Father<\/td><td>Grandfather/);
+  assert.match(html,/Incomplete &lt;chart&gt;/);
+});
