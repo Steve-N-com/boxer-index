@@ -1,10 +1,9 @@
 package main
 
 import (
- "errors"
  "fmt"
- "strings"
  "math/bits"
+ "strings"
 )
 
 // Position is the Ahnentafel number: 1 is the selected dog, 2n its
@@ -39,6 +38,7 @@ func manualSCCChart(text string, rec *Record) ([]manualAncestor,string,error) {
  slots:=map[int]Ref{}
  i:=start
  consumed:=0
+ issue:=""
  for pos:=2;pos<=63;pos++ {
   if i>=len(lines){break}
   name:=lines[i]
@@ -54,7 +54,7 @@ func manualSCCChart(text string, rec *Record) ([]manualAncestor,string,error) {
   ref:=Ref{Name:name,Sex:"M"}
   if pos%2==1{ref.Sex="F"}
   j:=i+1
-  closed,hasLOF:=false,false
+  closed:=false
   for ;j<len(lines)&&j<=i+6;j++ {
    line:=lines[j]
    duplicate:=strings.TrimSpace(strings.TrimPrefix(line,"Afficher les collatéraux"))
@@ -62,7 +62,6 @@ func manualSCCChart(text string, rec *Record) ([]manualAncestor,string,error) {
    lower:=strings.ToLower(line)
    switch {
    case strings.HasPrefix(lower,"lof :") || strings.HasPrefix(lower,"lof:"):
-    hasLOF=true
     _,value,_:=strings.Cut(line,":")
     sccRegistration(&ref,strings.TrimSpace(value))
    case strings.HasPrefix(lower,"id :")||strings.HasPrefix(lower,"id:"):
@@ -74,48 +73,72 @@ func manualSCCChart(text string, rec *Record) ([]manualAncestor,string,error) {
    }
   }
   if !closed {
-   // An unmatched name inside a chart indicates a changed layout.
-   return nil,"",errors.New("LOF Select pedigree slots are incomplete or unrecognised. Copy the complete 3- or 5-generation chart.")
+   // Stop at the first unreadable slot; do not shift subsequent names
+   // into earlier positions or guess the missing relationship.
+   issue=fmt.Sprintf("The pedigree chart could not be read at ancestor slot %d (generation %d).",pos,manualAncestorDepth(pos))
+   break
+  }
+  if !unknown {
+   if err:=validRef(ref);err!=nil{
+    issue=fmt.Sprintf("The pedigree chart contains an invalid ancestor at slot %d.",pos)
+    break
+   }
   }
   i=j+1
   consumed++
   if unknown {continue}
-  if pos<32&&!hasLOF{return nil,"",errors.New("LOF Select pedigree is missing a labelled ancestor slot before the fifth generation.")}
-  if err:=validRef(ref);err!=nil{return nil,"",fmt.Errorf("LOF Select pedigree slot %d: %w",pos,err)}
   if pos==2||pos==3 {
    parent:=rec.Sire
    if pos==3{parent=rec.Dam}
    if parent==nil||normalize(parent.Name)!=normalize(ref.Name)||registrationKey(*parent)!=""&&registrationKey(ref)!=""&&registrationKey(*parent)!=registrationKey(ref){
-    return nil,"",errors.New("LOF Select chart does not agree with the explicit Père/Mère profile labels.")
+    // Do not choose between contradictory parent evidence or
+    // assume the other direct slot was aligned. Keep only the profile.
+    rec.Sire,rec.Dam=nil,nil
+    return nil,"The pedigree chart disagrees with the explicit Père/Mère profile labels. The parent relationships and chart were omitted; check the copied profile.",nil
    }
    if registrationKey(ref)==""{ref.Registry,ref.Registration=parent.Registry,parent.Registration}
    ref.ID=parent.ID
-   *parent=ref
   }
   slots[pos]=ref
   entries=append(entries,manualAncestor{Position:pos,Ref:ref})
  }
- // A generation may contain only unknowns, so count consumed slots,
- // not just named records.
- warning:=""
- switch {
- case consumed==14||consumed==62:
- case consumed>=30&&consumed<62:
-  // The fifth generation starts at slot 32. Some real clipboard
-  // copies omit cells entirely, so its remaining names cannot be
-  // assigned to parents reliably. Keep the four complete generations.
-  warning=fmt.Sprintf("The fifth generation contains %d of 32 expected slots. Only the four complete generations can be assigned safely; copy the relevant ancestor profiles to recover missing links.",consumed-30)
-  filtered:=entries[:0]
-  for _,entry:=range entries{if entry.Position<32{filtered=append(filtered,entry)}}
-  entries=filtered
- default:
-  return nil,"",errors.New("LOF Select pedigree must contain complete generations with explicit unknown slots.")
+ // Only keep complete generations of consecutive readable slots.
+ // A partially copied generation has no reliable position for its remaining
+ // names. Explicit unknown placeholders count as slots, without creating dogs.
+ warnings:=[]string{}
+ if issue!=""{warnings=append(warnings,issue)}
+ complete:=0
+ for _,count:=range []int{2,6,14,30,62}{if consumed>=count{complete=count}}
+ if consumed>=30&&consumed<62&&issue==""{
+  warnings=append(warnings,fmt.Sprintf("The fifth generation contains %d of 32 expected slots. Only the four complete generations can be assigned safely; copy the relevant ancestor profiles to recover missing links.",consumed-30))
+ }else if issue!=""||consumed!=14&&consumed!=62{
+  if complete==0{
+   warnings=append(warnings,"No complete generation could be read; only explicitly labelled direct parents will be imported.")
+  }else{
+   warnings=append(warnings,fmt.Sprintf("Only the first %d complete generations can be assigned safely; the remaining chart was omitted.",manualAncestorDepth(complete+1)))
+  }
  }
+ if complete==0{return nil,strings.Join(warnings," "),nil}
  for _,pos:=range []int{2,3}{
-  parent:=rec.Sire;if pos==3{parent=rec.Dam};if _,ok:=slots[pos];!ok&&parent!=nil{return nil,"",errors.New("LOF Select chart is missing a named direct parent.")}
+  parent:=rec.Sire;if pos==3{parent=rec.Dam}
+  if _,ok:=slots[pos];!ok&&parent!=nil{return nil,"A named direct parent is missing from the chart. Only the explicitly labelled direct parents will be imported.",nil}
  }
- for _,entry:=range entries{if entry.Position>3{if _,ok:=slots[entry.Position/2];!ok{return nil,"",errors.New("LOF Select chart contains an ancestor behind an unknown parent; cannot attach it safely.")}}}
- return entries,warning,nil
+ // Preserve position numbers but exclude disconnected branches. A named
+ // ancestor behind an explicitly unknown parent cannot be attached safely.
+ accepted:=map[int]bool{1:true}
+ filtered:=entries[:0]
+ skipped:=0
+ for _,entry:=range entries{
+  if entry.Position>complete+1{continue}
+  if !accepted[entry.Position/2]{skipped++;continue}
+  accepted[entry.Position]=true
+  filtered=append(filtered,entry)
+ }
+ if skipped>0{warnings=append(warnings,fmt.Sprintf("%d named ancestors behind unknown parents were omitted because their relationships cannot be verified.",skipped))}
+ // Only enrich the labelled direct parents once the chart is accepted.
+ if ref,ok:=slots[2];ok{*rec.Sire=ref}
+ if ref,ok:=slots[3];ok{*rec.Dam=ref}
+ return filtered,strings.Join(warnings," "),nil
 }
 
 func manualAncestorDepth(pos int) int {return bits.Len(uint(pos))-1}

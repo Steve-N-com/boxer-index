@@ -50,9 +50,10 @@ func (a App) manualDogSubmit(w http.ResponseWriter,r *http.Request){
  preview,e:=manualParse(task,dog,ids,in,saveDown,-1);if e!=nil{problem(w,400,e.Error());return}
  if in.Token==""{writeJSON(w,200,preview);return}
  if in.Token!=preview.Token{problem(w,409,"The preview changed. Preview the pasted content again before saving.");return}
+ saveUp,saveDown=manualAcceptedDirections(preview,saveUp,saveDown)
  saved,review,e:=saveManualPreview(ctx,tx,task,dog,preview,saveUp,saveDown,nil)
  if e!=nil{a.fail(w,e);return}
  if e=tx.Commit();e!=nil{a.fail(w,e);return}
  logger(ctx).Info("manual dog evidence saved","dog_id",id,"source",source,"records",saved,"review",review)
- writeJSON(w,200,map[string]any{"saved":saved,"review":review,"finished":in.Finish})
+ writeJSON(w,200,map[string]any{"saved":saved,"review":review,"finished":in.Finish&&len(preview.SkippedSections)==0,"skipped_sections":preview.SkippedSections})
 }

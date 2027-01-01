@@ -252,12 +252,14 @@ func TestManualSCCFullPedigree(t *testing.T) {
   want:=(1<<(limit+1))-2;if limit==5{want=30}
   if err!=nil||len(result.Ancestors)!=want{t.Fatalf("limit %d got %d,%v",limit,len(result.Ancestors),err)}
  }
- for _,bad:=range []string{
-  strings.Replace(in.Text,"Afficher les collatérauxElite V.d. Apenmolen","",1),
-  strings.Replace(in.Text,"Père : Easy Rider V.d. Matenhof","Père : Wrong Dog",1),
- } {
-  in.Text=bad;if _,err:=manualParse(task,fullSCCDog(),nil,in,false,-1);err==nil{t.Fatal("accepted malformed pedigree")}
- }
+ // A damaged generation is omitted without losing verified direct parents.
+ in.Text=strings.Replace(fullSCCSummary+fullSCCChart+fullSCCFooter,"Afficher les collatérauxElite V.d. Apenmolen","",1)
+ p,e=manualParse(task,fullSCCDog(),nil,in,false,-1)
+ if e!=nil||len(p.Ancestors)!=2||len(p.Warnings)!=1||!strings.Contains(p.Warnings[0],"slot 5"){t.Fatalf("partial chart: %+v %v",p,e)}
+ // Disagreement with a labelled direct parent must not create that link.
+ in.Text=strings.Replace(fullSCCSummary+fullSCCChart+fullSCCFooter,"Père : Easy Rider V.d. Matenhof","Père : Wrong Dog",1)
+ p,e=manualParse(task,fullSCCDog(),nil,in,false,-1)
+ if e!=nil||len(p.Ancestors)!=0||len(p.Warnings)!=1||p.Profiles[0].Sire!=nil||p.Profiles[0].Dam!=nil{t.Fatalf("disputed parent: %+v %v",p,e)}
  in.Text=fullSCCSummary+fullSCCChart+strings.Repeat("Aucune information disponible.\n",6)+fullSCCFooter
  p,e=manualParse(task,fullSCCDog(),nil,in,false,-1)
  if e!=nil||len(p.Ancestors)!=56||len(p.Warnings)!=0{t.Fatalf("complete synthetic fifth: %d %v",len(p.Ancestors),e)}
@@ -317,4 +319,31 @@ func TestManualSCCFullPedigreeSave(t *testing.T) {
  // Re-pasting must reuse existing parent positions rather than create duplicates.
  in.Token="";if e:=json.Unmarshal(post(),&p);e!=nil{t.Fatal(e)};in.Token=p.Token;post()
  if e:=db.QueryRow("SELECT count(*) FROM dogs").Scan(&n);e!=nil||n!=15{t.Fatalf("duplicate dogs %d %v",n,e)}
+}
+
+
+func TestManualSCCPedigreeMissingLOFAndUnknownBranches(t *testing.T){
+ task:=manualQuery{Source:sccSource,Direction:"up"}
+ chart:=strings.Replace(fullSCCChart,`Karnivale de la Finca Sapho
+LOF : Etranger
+`,`Karnivale de la Finca Sapho
+`,1)
+ chart=strings.Replace(chart,`Elite V.d. Apenmolen
+LOF : Etranger
+Afficher les collatérauxElite V.d. Apenmolen`,`Aucune information disponible.
+Aucune information disponible.`,1)
+ in:=manualInput{URL:fullSCCActualURL,Mode:"profile",Text:fullSCCSummary+chart+fullSCCFooter}
+ p,e:=manualParse(task,fullSCCDog(),nil,in,false,-1)
+ if e!=nil{t.Fatal(e)}
+ byPos:=map[int]Ref{}
+ for _,a:=range p.Ancestors{byPos[a.Position]=a.Ref}
+ if byPos[4].Name!="Karnivale de la Finca Sapho"||byPos[4].Registration!=""||byPos[6].Name!="Dizara's Wicked Game"{t.Fatalf("unregistered or shifted ancestors: %+v",byPos)}
+ for _,pos:=range []int{5,10,11,20,21,22,23}{if _,ok:=byPos[pos];ok{t.Fatalf("disconnected slot %d imported",pos)}}
+ if len(p.Warnings)!=1||!strings.Contains(p.Warnings[0],"behind unknown parents"){t.Fatalf("warnings %+v",p.Warnings)}
+ // Remove every LOF field in the chart, including the direct parents.
+ var unlabelled []string
+ for _,line:=range strings.Split(fullSCCChart,"\n"){if !strings.HasPrefix(line,"LOF :"){unlabelled=append(unlabelled,line)}}
+ in.Text=fullSCCSummary+strings.Join(unlabelled,"\n")+fullSCCFooter
+ p,e=manualParse(task,fullSCCDog(),nil,in,false,-1)
+ if e!=nil||len(p.Ancestors)!=30||p.Profiles[0].Dam.Registration!="146443/25340"{t.Fatalf("unlabelled chart: %+v %v",p,e)}
 }
