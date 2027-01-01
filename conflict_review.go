@@ -57,6 +57,10 @@ type reviewEvidence struct {
  CanSeparate bool `json:"can_separate,omitempty"`
  Decision string `json:"decision,omitempty"`
  TargetDogID int64 `json:"target_dog_id,omitempty"`
+ MergeFrom int64 `json:"merge_from,omitempty"`
+ MergeDonor *Dog `json:"merge_donor,omitempty"`
+ MergeBlocked string `json:"merge_blocked,omitempty"`
+ MergeWarning string `json:"merge_warning,omitempty"`
  Blocked string `json:"blocked,omitempty"`
 }
 
@@ -127,7 +131,7 @@ func explanations(reason string) string {
  case "conflicting registration": return "The source has a different number for a registry already recorded for this dog. A replacement is only possible if the source profile is already linked to this dog and the number is not assigned to another dog."
  case "conflicting sire": return "The source names a different father from the one already linked. Choose the correct sire; the replacement must pass identity and pedigree checks."
  case "conflicting dam": return "The source names a different mother from the one already linked. Choose the correct dam; the replacement must pass identity and pedigree checks."
- case "ambiguous or insufficient identity evidence": return "The search found candidates that could not be uniquely matched to this dog. Compare each candidate with the indexed dog. Merge its data into this dog only if it is the same dog, or keep it as a separate dog. Existing identifiers and pedigree relationships cannot be overridden by this decision."
+ case "ambiguous or insufficient identity evidence": return "The search found candidates that could not be uniquely matched to this dog. Compare each candidate with the indexed dog. Merge its data into this dog only if it is the same dog, or keep it as a separate dog. Compatible existing duplicates can be consolidated after confirmation; conflicting identities and unsafe pedigree relationships block the merge."
  case "conflicting dog identity","conflicting offspring identity": return "The reported registration, source profile, date or sex disagrees with existing identity evidence. This may be a different dog; accepting it automatically could merge unrelated pedigrees."
  case "ambiguous sire","ambiguous dam": return "The proposed parent matches inconsistent identity evidence or multiple existing dogs. Confirm the parent's registration before changing the relationship."
  case "parent sex conflict": return "The proposed parent has a sex inconsistent with the sire or dam role. The relationship was not added."
@@ -189,7 +193,10 @@ func parentRef(r Record,field string)*Ref {if field=="sire"{return r.Sire};retur
 func prepareReview(ctx context.Context,q querier,c *reviewItem) error {
  c.Field=reviewField(c.Reason)
  c.Explanation=explanations(c.Reason)
- if c.DogID==0{return nil}
+ if c.DogID==0{
+  if c.Reason==identityReviewReason{c.Explanation+=" Merge unavailable: there is no indexed dog associated with this conflict."}
+  return nil
+ }
  d,e:=dogByID(ctx,q,c.DogID);if e!=nil{return e}
  c.DogName=d.Name
  _=json.Unmarshal(c.Payload,&c.record)
@@ -266,7 +273,9 @@ func prepareReview(ctx context.Context,q querier,c *reviewItem) error {
   if len(c.CurrentSources)==0 {c.CurrentSources=[]reviewEvidence{{Source:"Indexed value (original source not recorded)"}}}
  }else if c.Reason==identityReviewReason{
   var records []Sourced
-  if json.Unmarshal(c.Payload,&records)==nil{
+  if json.Unmarshal(c.Payload,&records)!=nil||len(records)==0{
+   c.Explanation+=" Merge unavailable: this conflict has no usable stored candidate records. Refresh the lookup or provide verified source data."
+  }else{
    for i,s:=range records{
     v,e:=identityCandidate(ctx,q,d,s,i+1);if e!=nil{return e}
     c.Candidates=append(c.Candidates,v)

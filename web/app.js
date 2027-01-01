@@ -227,9 +227,13 @@ function reviewEvidence(e){
 }
 function reviewCandidate(c,e){
  const base=reviewEvidence(e);
- const button=(choice,label)=>'<button type="button" class="'+(choice==='merge'?'primary':'secondary')+'" data-review="'+Number(c.id)+'" data-choice="'+choice+'" data-token="'+esc(c.token)+'" data-candidate="'+Number(e.candidate)+'">'+label+'</button>';
+ const button=(choice,label)=>'<button type="button" class="'+(choice==='merge'?'primary':'secondary')+'" data-review="'+Number(c.id)+'" data-choice="'+choice+'" data-token="'+esc(c.token)+'" data-candidate="'+Number(e.candidate)+'" data-merge-from="'+Number(e.merge_from||0)+'">'+label+'</button>';
  if(e.decision)return '<div class="review-candidate">'+base+'<p class="help"><strong>'+esc(e.decision==='merge'?'Merged into indexed dog':'Kept separate')+'</strong> · '+dogLink(e.target_dog_id,'Dog #'+e.target_dog_id)+'</p></div>';
- return '<div class="review-candidate">'+base+'<div class="actions">'+(e.can_merge?button('merge','Merge data into indexed dog'):'')+(e.can_separate?button('separate',e.target_dog_id?'Keep as separate existing dog':'Create separate dog'):'')+'</div>'+(e.target_dog_id?'<p class="help">Existing match: '+dogLink(e.target_dog_id,'Dog #'+e.target_dog_id)+'</p>':'')+(e.blocked?'<p class="help">'+esc(e.blocked)+'</p>':'')+'</div>';
+ const donor=e.merge_donor;
+ const match=e.target_dog_id?'<p class="help">Existing match: '+dogLink(e.target_dog_id,donor?donor.name+' (Dog #'+e.target_dog_id+')':'Dog #'+e.target_dog_id)+(donor?esc(' · '+[donor.dob,donor.sex,...(donor.registrations||[]).map(r=>r.registry+' '+r.registration)].filter(Boolean).join(' · ')):'')+'</p>':'';
+ const mergeBlockReason=e.merge_blocked||e.blocked||'This candidate cannot be safely merged with the indexed identity.';
+ const blocked=!e.can_merge?'<p class="help">Merge unavailable: '+esc(mergeBlockReason)+'</p>':'';
+ return '<div class="review-candidate">'+base+match+'<div class="actions">'+(e.can_merge?button('merge',e.merge_from?'Merge existing dog into indexed dog':'Merge data into indexed dog'):'')+(e.can_separate?button('separate',e.target_dog_id?'Keep as separate existing dog':'Create separate dog'):'')+'</div>'+(e.can_merge&&e.merge_from?'<p class="help">Consolidate existing '+dogLink(e.merge_from,'Dog #'+e.merge_from)+' into the selected dog. The selected dog ID is retained.</p>':'')+(e.merge_warning?'<p class="help">'+esc(e.merge_warning)+'</p>':'')+blocked+(e.blocked&&e.blocked!==mergeBlockReason?'<p class="help">'+esc(e.blocked)+'</p>':'')+'</div>';
 }
 // Store the filters in the hash so dog links, reloads and Back/Forward
 // all restore the same review. Only send actual filter values to the API.
@@ -389,7 +393,7 @@ document.addEventListener('click',async ev=>{
    if(choice==='value_choice')body.option=Number(b.dataset.option);
    if(choice==='merge_dog'&&!window.confirm(Number(b.dataset.mergeFrom)?'Confirm these two indexed records represent the same dog? The duplicate will be consolidated into the selected dog, retaining existing values and source evidence.':'Confirm that the reported profile represents the same dog? Missing compatible values and source evidence will be added.'))return;
    if(choice==='merge'||choice==='separate'){
-    if(!window.confirm(choice==='merge'?'Confirm this source candidate is the same dog and import its data? Existing conflicting values will remain subject to review.':'Confirm this candidate is a different dog? Its data will be stored separately, using an existing match if one exists.'))return;
+    if(!window.confirm(choice==='merge'?(Number(b.dataset.mergeFrom)?'Confirm these two indexed records represent the same dog? The duplicate will be consolidated into the selected dog, retaining existing values and source evidence. There is no automatic unmerge.':'Confirm this source candidate is the same dog and import its data? Existing conflicting values will remain subject to review.'):'Confirm this candidate is a different dog? Its data will be stored separately, using an existing match if one exists.'))return;
     body.candidate=Number(b.dataset.candidate);
    }
    b.disabled=true;const result=await api('conflicts/'+b.dataset.review+'/resolve',body);
