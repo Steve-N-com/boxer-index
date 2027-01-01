@@ -279,3 +279,15 @@ test('partial manual save retains only the rejected paste and its rich clipboard
  assert.deepEqual(requests[2].pedigree,{text:'bad pedigree',html:'<p>Bad</p>'});
  assert.equal(requests[2].descendants,undefined);
 });
+
+test('data sources explains single JSON objects and automatically generated IDs',async()=>{
+ const {run,elements}=fixture(async url=>{
+  if(url==='/api/status')return response({conflicts:0,public_registries:[]});
+  if(url==='/api/sources')return response([]);
+  throw Error('unexpected network request '+url);
+ },'#sources');
+ await run('render()');
+ const html=elements.get('#view').innerHTML;
+ assert.match(html,/one JSON dog object, a JSON array, or a CSV file/);
+ assert.match(html,/Missing record IDs are generated automatically/);
+});
