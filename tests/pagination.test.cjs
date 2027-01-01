@@ -371,3 +371,16 @@ test('conflict review compares raw evidence and renders per-candidate identity a
  assert.match(html,/Merged into indexed dog/);
  assert.doesNotMatch(html,/data-choice="merge"[^>]*data-candidate="[23]"/);
 });
+
+test('parent conflict can keep indexed parent and retain disputed source evidence',()=>{
+ const {run}=fixture(async()=>response({}),'#review');
+ const html=run("reviewCard({id:9,dog_id:8,dog_name:'Test Boxer',source:'registry',reason:'conflicting sire',field:'sire',current:'Indexed Sire',incoming:'Different Sire',token:'abc',can_accept:true,can_keep_source:true})");
+ assert.match(html,/data-choice="current_with_source"/);
+ assert.match(html,/Keep indexed value \+ add source link/);
+ assert.match(html,/data-choice="current"/);
+ assert.match(html,/data-choice="incoming"/);
+ assert.equal(run("sourceRelationLabel('disputed_sire')"),'Disputed sire report (indexed sire retained)');
+ assert.equal(run("sourceRelationLabel('disputed_dam')"),'Disputed dam report (indexed dam retained)');
+ const missing=run("reviewCard({id:9,source:'registry',field:'dam',reason:'conflicting dam',current:'Indexed Dam',incoming:'Different Dam',token:'abc'})");
+ assert.doesNotMatch(missing,/data-choice="current_with_source"/);
+});

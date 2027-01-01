@@ -66,6 +66,12 @@ CREATE TABLE IF NOT EXISTS source_locations (
  location text NOT NULL,
  PRIMARY KEY(dog_id,source,source_id,kind,relation,location)
 );
+-- Disputed parent reports are retained as source links on the child,
+-- not as evidence supporting the currently accepted parent relationship.
+ALTER TABLE source_locations DROP CONSTRAINT IF EXISTS source_locations_relation_check;
+ALTER TABLE source_locations ADD CONSTRAINT source_locations_relation_check
+ CHECK(relation IN ('record','sire','dam','disputed_sire','disputed_dam'));
+CREATE INDEX IF NOT EXISTS source_locations_source_id ON source_locations(source,source_id);
 -- Earlier versions already retained explicit URLs in observation payloads.
 -- The API additionally validates URLs before returning them as clickable links.
 INSERT INTO source_locations(dog_id,source,source_id,kind,relation,location)

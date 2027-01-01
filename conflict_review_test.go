@@ -121,3 +121,62 @@ func TestIdentityCandidateReviewIntegration(t *testing.T){
  filtered,e=excludeSeparateIdentity(ctx,db,dog,candidates);must(e)
  if len(filtered)!=2{t.Fatalf("changed identity not reconsidered %+v",filtered)}
 }
+
+func TestKeepIndexedParentAndSourceLinkIntegration(t *testing.T){
+ db:=testDB(t);ctx:=context.Background()
+ tx,e:=db.BeginTx(ctx,nil);if e!=nil{t.Fatal(e)}
+ must:=func(e error){t.Helper();if e!=nil{t.Fatal(e)}}
+ rec:=Record{Ref:Ref{ID:"accepted",Name:"Example Boxer",Registry:"DEMO",Registration:"123",DOB:"2020-01-01",Sex:"M"},Sire:&Ref{ID:"sire",Name:"Indexed Sire",Sex:"M"},Dam:&Ref{ID:"dam",Name:"Indexed Dam",Sex:"F"}}
+ dog,e:=storeRecord(ctx,tx,"accepted",rec,0);must(e)
+ sire,e:=addParent(ctx,tx,dog,rec.Sire,"sire","accepted",rec.ID);must(e)
+ dam,e:=addParent(ctx,tx,dog,rec.Dam,"dam","accepted",rec.ID);must(e)
+ reportedSire:=Record{Ref:rec.Ref,Sire:&Ref{ID:"other-sire",Name:"Other Sire",Sex:"M"},URL:"https://example.invalid/sire-report"}
+ reportedSire.ID="sire-report"
+ must(catalogueImport(ctx,tx,"catalogue","sire-report.json",[]Record{reportedSire}))
+ // This legacy-style conflict contains only a parent reference, not the
+ // reporting dog's profile or URL. Recover the link from the catalogue.
+ _,e=addParent(ctx,tx,dog,reportedSire.Sire,"sire","catalogue",reportedSire.ID);must(e)
+ reportedDam:=Record{Ref:rec.Ref,Dam:&Ref{ID:"other-dam",Name:"Other Dam",Sex:"F"},URL:"https://example.invalid/dam-report"}
+ reportedDam.ID="dam-report"
+ _,e=storeRecord(ctx,tx,"registry",reportedDam,dog);must(e)
+ // No source_locations row exists for this observation's profile URL.
+ _,e=addParent(ctx,tx,dog,reportedDam.Dam,"dam","registry",reportedDam.ID);must(e)
+ _,e=tx.ExecContext(ctx,"INSERT INTO source_locations(dog_id,source,source_id,kind,relation,location) VALUES($1,'registry','dam-report','lookup','record','https://example.invalid/lookup')",dog);must(e)
+ must(tx.Commit())
+ get:=func(reason string)reviewItem{
+  t.Helper()
+  c,e:=scanReview(db.QueryRowContext(ctx,"SELECT "+reviewCols+" FROM conflicts WHERE dog_id=$1 AND reason=$2 AND NOT resolved",dog,reason));must(e)
+  must(prepareReview(ctx,db,&c));return c
+ }
+ choose:=func(c reviewItem,token string,want int){
+  t.Helper()
+  req:=httptest.NewRequest("POST","/api/conflicts/1/resolve",strings.NewReader(string(jsonBytes(map[string]string{"choice":"current_with_source","token":token}))))
+  req.SetPathValue("id",strconv.FormatInt(c.ID,10));w:=httptest.NewRecorder()
+  App{DB:db}.resolveReview(w,req)
+  if w.Code!=want{t.Fatalf("HTTP %d want %d: %s",w.Code,want,w.Body.String())}
+ }
+ c:=get("conflicting sire")
+ if !c.CanKeepSource||len(c.parentReportLocations)!=2{t.Fatalf("sire evidence %+v",c)}
+ choose(c,"stale",409);choose(c,c.Token,200)
+ c=get("conflicting dam")
+ if !c.CanKeepSource||len(c.parentReportLocations)!=2{t.Fatalf("dam evidence %+v",c)}
+ choose(c,c.Token,200)
+ d,e:=dogByID(ctx,db,dog);must(e)
+ if d.SireID==nil||*d.SireID!=sire||d.DamID==nil||*d.DamID!=dam{t.Fatalf("changed pedigree %+v",d)}
+ locations,e:=dogSourceLocations(ctx,db,dog);must(e)
+ found:=map[string]bool{}
+ for _,loc:=range locations {found[loc.Relation+":"+loc.Kind+":"+loc.Location]=true}
+ for _,expected:=range []string{"disputed_sire:file:sire-report.json","disputed_sire:url:https://example.invalid/sire-report","disputed_dam:url:https://example.invalid/dam-report","disputed_dam:lookup:https://example.invalid/lookup"}{if !found[expected]{t.Fatalf("missing source location %s: %+v",expected,locations)}}
+ var n int
+ must(db.QueryRow("SELECT count(*) FROM source_locations WHERE dog_id IN ($1,$2) AND relation LIKE 'disputed_%'",sire,dam).Scan(&n));if n!=0{t.Fatal("disputed report incorrectly attached to accepted parent")}
+ must(db.QueryRow("SELECT count(*) FROM observations WHERE source='catalogue' AND source_id='sire-report'").Scan(&n));if n!=0{t.Fatal("disputed evidence created an identity mapping")}
+ must(db.QueryRow("SELECT count(*) FROM conflicts WHERE dog_id=$1 AND resolved AND resolution='current_with_source'",dog).Scan(&n));if n!=2{t.Fatalf("resolved conflicts %d",n)}
+ must(db.QueryRow("SELECT count(*) FROM dogs").Scan(&n));if n!=3{t.Fatalf("unexpected dogs %d",n)}
+ // A parent conflict with no available location cannot use this action.
+ tx,e=db.BeginTx(ctx,nil);must(e)
+ _,e=addParent(ctx,tx,dog,reportedSire.Sire,"sire","unknown-source","no-location");must(e)
+ must(tx.Commit())
+ c=get("conflicting sire")
+ if c.CanKeepSource{t.Fatalf("invented a source link %+v",c)}
+ choose(c,c.Token,409)
+}

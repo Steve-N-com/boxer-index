@@ -32,11 +32,13 @@ type reviewItem struct {
  IncomingSources []reviewEvidence `json:"incoming_sources"`
  Candidates []reviewEvidence `json:"candidates"`
  CanAccept bool `json:"can_accept"`
+ CanKeepSource bool `json:"can_keep_source,omitempty"`
  Token string `json:"token"`
  currentKey string
  incomingKey string
  ref Ref
  record Record
+ parentReportLocations []SourceLocation
 }
 type reviewEvidence struct {
  Source string `json:"source"`
@@ -208,6 +210,18 @@ func prepareReview(ctx context.Context,q querier,c *reviewItem) error {
   }
   c.Incoming=describeRef(c.ref);c.incomingKey=string(jsonBytes(c.ref))
   c.CanAccept=parent.ID!=0 && validRef(c.ref)==nil && (c.ref.Sex==""||c.Field=="sire"&&c.ref.Sex=="M"||c.Field=="dam"&&c.ref.Sex=="F")
+  if parent.ID!=0{
+   c.parentReportLocations,e=reviewParentReportLocations(ctx,q,*c);if e!=nil{return e}
+   c.CanKeepSource=len(c.parentReportLocations)>0
+   // Legacy conflicts may contain only a parent Ref, and its reporting
+   // profile URL may survive solely in an observation or catalogue row.
+   for _,loc:=range c.parentReportLocations{
+    if loc.Kind=="file"{
+     found:=false;for _,filename:=range c.IncomingSources[0].Files{if filename==loc.Location{found=true;break}}
+     if !found{c.IncomingSources[0].Files=append(c.IncomingSources[0].Files,loc.Location)}
+    }else if c.IncomingSources[0].URL==""{c.IncomingSources[0].URL=loc.Location}
+   }
+  }
  }else if c.Field!="" {
   if c.Field=="registration"{
    c.Current=""
@@ -256,6 +270,51 @@ func prepareReview(ctx context.Context,q querier,c *reviewItem) error {
  if c.Reason==identityReviewReason{
   c.Token=fmt.Sprintf("%x",sha256.Sum256(jsonBytes([]any{c.ID,d,c.Payload,c.Candidates})))
  }else{c.Token=fmt.Sprintf("%x",sha256.Sum256([]byte(fmt.Sprintf("%d:%s:%s:%s",c.ID,c.currentKey,c.incomingKey,c.Payload))))}
+ return nil
+}
+
+// A parent conflict can carry only a Ref rather than the reporting dog
+// record. Recover locations using the reporting source ID, never the ID
+// of the disputed parent. Preserve actual links, files and lookup links.
+func reviewParentReportLocations(ctx context.Context,q querier,c reviewItem)([]SourceLocation,error){
+ if c.Source==""||c.SourceID==""||c.Field!="sire"&&c.Field!="dam"{return nil,nil}
+ locations:=[]SourceLocation{}
+ seen:=map[string]bool{}
+ add:=func(kind,location string){
+  switch kind{
+  case "file":
+   name,e:=sourceFilename(location);if e!=nil{return};location=name
+  case "url","lookup":location=safeSourceURL(location)
+  default:return
+  }
+  if location==""||seen[kind+"\x00"+location]{return}
+  seen[kind+"\x00"+location]=true
+  locations=append(locations,SourceLocation{Source:c.Source,SourceID:c.SourceID,Kind:kind,Relation:"disputed_"+c.Field,Location:location})
+ }
+ add("url",c.record.URL)
+ rows,e:=q.QueryContext(ctx,`SELECT kind,location FROM source_locations WHERE source=$1 AND source_id=$2
+  UNION SELECT 'url',COALESCE(payload->>'url','') FROM catalogue WHERE source=$1 AND source_id=$2
+  UNION SELECT 'file',unnest(filenames) FROM catalogue WHERE source=$1 AND source_id=$2
+  UNION SELECT 'url',COALESCE(payload->>'url','') FROM observations WHERE source=$1 AND source_id=$2
+  ORDER BY 1,2`,c.Source,c.SourceID)
+ if e!=nil{return nil,e}
+ defer rows.Close()
+ for rows.Next(){var kind,location string
+  if e=rows.Scan(&kind,&location);e!=nil{return nil,e}
+  add(kind,location)
+ }
+ return locations,rows.Err()
+}
+
+func keepParentWithSource(ctx context.Context,tx *sql.Tx,c reviewItem)error{
+ if !c.CanKeepSource||c.DogID==0||c.currentKey==""||c.Field!="sire"&&c.Field!="dam"||len(c.parentReportLocations)==0{return errReviewInvalid}
+ for _,loc:=range c.parentReportLocations{
+  // Attach disputed evidence to the dog under review. Do not write an
+  // observation/identity anchor, attach it to the accepted parent, or
+  // change any pedigree fields.
+  if _,e:=tx.ExecContext(ctx,`INSERT INTO source_locations(dog_id,source,source_id,kind,relation,location)
+   VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,c.DogID,loc.Source,loc.SourceID,loc.Kind,loc.Relation,loc.Location);e!=nil{return e}
+ }
  return nil
 }
 
@@ -363,7 +422,7 @@ func (a App) resolveReview(w http.ResponseWriter,r *http.Request){
  id,ok:=pathID(w,r);if !ok{return}
  var in struct{Choice string `json:"choice"`;Token string `json:"token"`;Candidate int `json:"candidate,omitempty"`}
  if !decode(w,r,&in){return}
- if in.Choice!="current"&&in.Choice!="incoming"&&in.Choice!="merge"&&in.Choice!="separate"{problem(w,400,"Choose a value or identity decision");return}
+ if in.Choice!="current"&&in.Choice!="current_with_source"&&in.Choice!="incoming"&&in.Choice!="merge"&&in.Choice!="separate"{problem(w,400,"Choose a value or identity decision");return}
  ctx:=r.Context();tx,e:=a.DB.BeginTx(ctx,nil);if e!=nil{a.fail(w,e);return};defer tx.Rollback()
  if e=lock(ctx,tx);e!=nil{a.fail(w,e);return}
  c,e:=scanReview(tx.QueryRowContext(ctx,"SELECT "+reviewCols+" FROM conflicts WHERE id=$1 AND NOT resolved FOR UPDATE",id))
@@ -383,6 +442,12 @@ func (a App) resolveReview(w http.ResponseWriter,r *http.Request){
   return
  }
 
+ if in.Choice=="current_with_source"{
+  if e=keepParentWithSource(ctx,tx,c);e!=nil{
+   if errors.Is(e,errReviewInvalid){problem(w,409,"No source link or filename is available for this parent conflict. No changes were saved.");return}
+   a.fail(w,e);return
+  }
+ }
  if in.Choice=="incoming"{
   if e=applyReview(ctx,tx,c);e!=nil{
    if errors.Is(e,errReviewInvalid)||errors.Is(e,errConflict){problem(w,409,"The selected value conflicts with an existing identity or pedigree relationship. No changes were saved.");return}
