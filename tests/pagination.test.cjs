@@ -250,3 +250,32 @@ test('standalone combined preview sends each clipboard field independently',asyn
  assert.deepEqual(requests[0].body.descendants,{text:'descendants text',html:'<p>Descendants</p>'});
  assert.equal(requests[0].body.finish,false);
 });
+
+test('partial manual save retains only the rejected paste and its rich clipboard data',async()=>{
+ const requests=[];
+ const {run,elements}=fixture(async(url,options)=>{
+  const body=JSON.parse(options.body);requests.push(body);
+  return response(body.token?{saved:2,review:0,finished:false,skipped_sections:['pedigree']}:{profiles:[],children:[{name:'Puppy'}],warnings:['Pedigree skipped'],skipped_sections:['pedigree'],token:'partial'});
+ },'#manual-dog/8');
+ const area=value=>({value,handlers:{},addEventListener(event,fn){this.handlers[event]=fn}});
+ const pedigree=area('bad pedigree'),descendants=area('valid descendants');
+ const button={disabled:false},form={addEventListener(){},querySelector(){return button},reportValidity(){return true}};
+ elements.set('#manual-paste-form',form);
+ elements.set('#manual-preview',{innerHTML:''});
+ elements.set('#manual-pedigree',pedigree);
+ elements.set('#manual-descendants',descendants);
+ elements.set('#manual-url',area('https://www.centrale-canine.fr/lofselect/chien/test-boxer-8'));
+ elements.set('#manual-finish',{checked:true});
+ const confirm={};elements.set('#manual-confirm',confirm);
+ run("mountManual({standalone:true,dog:{id:8},task:{source:'centrale-canine'}})");
+ pedigree.handlers.paste({clipboardData:{getData:type=>type==='text/html'?'<p>Bad</p>':pedigree.value},preventDefault(){}});
+ await form.onsubmit({preventDefault(){}});
+ assert.match(elements.get('#manual-preview').innerHTML,/Pedigree skipped/);
+ await confirm.onclick();
+ assert.equal(pedigree.value,'bad pedigree');
+ assert.equal(descendants.value,'');
+ assert.equal(elements.get('#manual-preview').innerHTML,'');
+ await form.onsubmit({preventDefault(){}});
+ assert.deepEqual(requests[2].pedigree,{text:'bad pedigree',html:'<p>Bad</p>'});
+ assert.equal(requests[2].descendants,undefined);
+});

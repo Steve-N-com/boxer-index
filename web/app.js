@@ -157,7 +157,7 @@ function mountManual(data){
    $('#manual-confirm').onclick=async()=>{
     if(!payload||!token||!form.reportValidity())return;
     const save=$('#manual-confirm');save.disabled=true;
-    try{const result=await api(endpoint,{...payload,token});notice(result.saved+' records saved; '+result.review+' sent to conflict review.');if(result.finished)location.hash=standalone?'#dog/'+Number(data.dog.id):'#manual';else{for(const id of fields)$('#'+id).value='';rich.clear();reset();await render()}}catch(e){notice(e.message,true);save.disabled=false}
+    try{const result=await api(endpoint,{...payload,token});const skipped=result.skipped_sections||[];notice(result.saved+' records saved; '+result.review+' sent to conflict review.'+(skipped.length?' Skipped fields were retained; correct them and preview again.':''));if(skipped.length){for(const id of fields){if(!skipped.includes(id.replace('manual-',''))){$('#'+id).value='';rich.delete(id)}}reset();return}if(result.finished)location.hash=standalone?'#dog/'+Number(data.dog.id):'#manual';else{for(const id of fields)$('#'+id).value='';rich.clear();reset();await render()}}catch(e){notice(e.message,true);save.disabled=false}
    };
   }catch(e){if(current===revision)notice(e.message,true)}finally{button.disabled=false}
  };

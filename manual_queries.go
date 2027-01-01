@@ -165,6 +165,7 @@ type manualPreview struct{
  Children []Record `json:"children"`
  Ancestors []manualAncestor `json:"ancestors,omitempty"`
  Warnings []string `json:"warnings,omitempty"`
+ SkippedSections []string `json:"skipped_sections,omitempty"`
  Token string `json:"token"`
 }
 
@@ -311,7 +312,7 @@ func manualParse(task manualQuery,d Dog,ids map[string]map[string]bool,in manual
   case "profile":
    rec,e:=manualSCCProfile(in,d,location);if e!=nil{return out,e}
    chart,warning,err:=manualSCCChart(in.Text,&rec);if err!=nil{return out,err}
-   if warning!=""&&(maxAncestors<0||maxAncestors>4){out.Warnings=append(out.Warnings,warning)}
+   if warning!=""{out.Warnings=append(out.Warnings,warning)}
    for _,entry:=range chart{if maxAncestors<0||manualAncestorDepth(entry.Position)<=maxAncestors{out.Ancestors=append(out.Ancestors,entry)}}
    if rec.DOB==""&&registrationKey(rec.Ref)==""&&!ids[sccSource][rec.ID]{return out,errors.New("Include the dog’s published LOF registration or date of birth to verify the profile.")}
    if !poCompatible(d,rec.Ref){return out,errors.New("The profile contradicts an existing registration, date or sex.")}
@@ -404,6 +405,7 @@ func (a App) manualSubmit(w http.ResponseWriter,r *http.Request){
  preview,e:=manualParse(task,dog,ids,in,saveDown,maxAncestors);if e!=nil{problem(w,400,e.Error());return}
  if in.Token==""{writeJSON(w,200,preview);return}
  if in.Token!=preview.Token{problem(w,409,"The preview changed. Preview the pasted content again before saving.");return}
+ saveUp,saveDown=manualAcceptedDirections(preview,saveUp,saveDown)
  saved,review,e:=saveManualPreview(ctx,tx,task,dog,preview,saveUp,saveDown,&root)
  if e!=nil{a.fail(w,e);return}
  // Retain the verified actual page URL so the next pasted table can
@@ -412,11 +414,12 @@ func (a App) manualSubmit(w http.ResponseWriter,r *http.Request){
  if location,err:=manualURL(task.Source,in.URL);err==nil{
   links=[]string{location};for _,link:=range task.Links{if link!=location{links=append(links,link)}}
  }
- newState:="pending";if in.Finish{newState="done"}
+ finished:=in.Finish&&len(preview.SkippedSections)==0
+ newState:="pending";if finished{newState="done"}
  if _,e=tx.ExecContext(ctx,"UPDATE manual_queries SET state=$2,links=$3::jsonb,updated_at=now() WHERE id=$1 AND state='pending'",id,newState,string(jsonBytes(links)));e!=nil{a.fail(w,e);return}
  if e=tx.Commit();e!=nil{a.fail(w,e);return}
- logger(ctx).Info("manual query evidence saved","manual_id",id,"source",task.Source,"records",saved,"review",review,"finished",in.Finish)
- writeJSON(w,200,map[string]any{"saved":saved,"review":review,"finished":in.Finish})
+ logger(ctx).Info("manual query evidence saved","manual_id",id,"source",task.Source,"records",saved,"review",review,"finished",finished)
+ writeJSON(w,200,map[string]any{"saved":saved,"review":review,"finished":finished,"skipped_sections":preview.SkippedSections})
 }
 func (a App) manualDismiss(w http.ResponseWriter,r *http.Request){
  id,ok:=pathID(w,r);if !ok{return}
