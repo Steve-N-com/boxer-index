@@ -73,9 +73,10 @@ func sccDate(value string) string {
 	if v:=registryDate(strings.ReplaceAll(value,"/","-"));v!="" {return v}
 	parts:=strings.Fields(strings.ToLower(value))
 	if len(parts)!=3 {return ""}
-	months:=map[string]time.Month{"janvier":1,"février":2,"mars":3,"avril":4,"mai":5,"juin":6,"juillet":7,"août":8,"septembre":9,"octobre":10,"novembre":11,"décembre":12}
+	months:=map[string]time.Month{"janvier":1,"février":2,"fevrier":2,"mars":3,"avril":4,"mai":5,"juin":6,"juillet":7,"août":8,"aout":8,"septembre":9,"octobre":10,"novembre":11,"décembre":12,"decembre":12}
 	month:=months[parts[1]]
-	day,e1:=strconv.Atoi(parts[0]);year,e2:=strconv.Atoi(parts[2])
+	dayText:=parts[0];if dayText=="1er"{dayText="1"}
+	day,e1:=strconv.Atoi(dayText);year,e2:=strconv.Atoi(parts[2])
 	if month==0||e1!=nil||e2!=nil||year<1800||year>9999||day<1||day>31{return ""}
 	t:=time.Date(year,month,day,0,0,0,0,time.UTC)
 	if t.Day()!=day||t.Month()!=month{return ""}
