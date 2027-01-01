@@ -137,6 +137,10 @@ func (a App) routes() http.Handler {
 	m.HandleFunc("GET /api/jobs", a.jobs)
 	m.HandleFunc("POST /api/jobs/{id}/action", a.jobAction)
 	m.HandleFunc("POST /api/jobs/action", a.bulkJobAction)
+	m.HandleFunc("GET /api/manual-queries", a.manualList)
+	m.HandleFunc("GET /api/manual-queries/{id}", a.manualDetail)
+	m.HandleFunc("POST /api/manual-queries/{id}/paste", a.manualSubmit)
+	m.HandleFunc("POST /api/manual-queries/{id}/dismiss", a.manualDismiss)
 	m.HandleFunc("GET /api/conflicts", a.conflicts)
 	m.HandleFunc("POST /api/conflicts/{id}/ack", a.ack)
 	m.HandleFunc("POST /api/conflicts/{id}/resolve", a.resolveReview)
@@ -147,7 +151,7 @@ func (a App) routes() http.Handler {
 	return requestLogging(a.middleware(m))
 }
 func (a App) status(w http.ResponseWriter, r *http.Request) {
-	var dogs, roots, queued, running, failed, paused, cancelled, conflicts, catalogue int
+	var dogs, roots, queued, running, failed, paused, cancelled, conflicts, catalogue, manual int
 	e := a.DB.QueryRowContext(r.Context(), `SELECT
 		(SELECT count(*) FROM dogs),
 		(SELECT count(*) FROM roots WHERE enabled),
@@ -157,13 +161,14 @@ func (a App) status(w http.ResponseWriter, r *http.Request) {
 		count(*) FILTER (WHERE j.state='paused'),
 		count(*) FILTER (WHERE j.state='cancelled'),
 		(SELECT count(*) FROM conflicts WHERE NOT resolved),
-		(SELECT count(*) FROM catalogue)
-		FROM jobs j JOIN roots r ON r.dog_id=j.root_id AND r.run=j.run`).Scan(&dogs, &roots, &queued, &running, &failed, &paused, &cancelled, &conflicts, &catalogue)
+		(SELECT count(*) FROM catalogue),
+		(SELECT count(*) FROM manual_queries WHERE state='pending')
+		FROM jobs j JOIN roots r ON r.dog_id=j.root_id AND r.run=j.run`).Scan(&dogs, &roots, &queued, &running, &failed, &paused, &cancelled, &conflicts, &catalogue, &manual)
 	if e != nil {
 		a.fail(w, e)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"dogs": dogs, "roots": roots, "queued": queued, "running": running, "failed": failed, "paused": paused, "cancelled": cancelled, "conflicts": conflicts, "catalogue": catalogue, "api_enabled": a.APIEnabled, "public_registries": a.Registries})
+	writeJSON(w, 200, map[string]any{"dogs": dogs, "roots": roots, "queued": queued, "running": running, "failed": failed, "paused": paused, "cancelled": cancelled, "conflicts": conflicts, "catalogue": catalogue, "manual_queries": manual, "api_enabled": a.APIEnabled, "public_registries": a.Registries})
 }
 func (a App) dogs(w http.ResponseWriter, r *http.Request) {
 	p, e := parsePage(r, 200)

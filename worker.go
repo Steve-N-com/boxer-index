@@ -123,11 +123,26 @@ func (w Worker) process(ctx context.Context, j Job) error {
 	all := append(local, remote...)
 	publicChildren := map[string]map[string][]Sourced{}
 	sourceFailed := map[string]bool{}
+	manualFailures:=map[string]manualFailure{}
 	wantOffspring := j.Direction == "down" && depthAllowed(j.Depth, r.OffspringLimit)
 	// Each registry gets its own request budget and independent pacing gate.
 	// Keep any verified records returned with an incomplete-source warning.
 	lookupRegistry := func(registry *PublicRegistry, dog Dog, anchors map[string]map[string]bool) {
 		source := registry.Info.ID
+		if manualSupported(source) {
+			reason,skip,err:=pendingManual(ctx,w.DB,j,source)
+			if err!=nil{
+				sourceFailed[source]=true
+				sourceWarnings=append(sourceWarnings,source+": manual task lookup failed")
+				return
+			}
+			if skip {
+				sourceFailed[source]=true
+				sourceWarnings=append(sourceWarnings,source+": manual query pending or already handled")
+				if reason!=""{manualFailures[source]=manualFailure{reason:reason,links:manualLinks(ctx,w.DB,registry,dog,anchors)}}
+				return
+			}
+		}
 		if wantOffspring && publicChildren[source] == nil {
 			publicChildren[source] = map[string][]Sourced{}
 		}
@@ -159,6 +174,15 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		if err != nil {
 			sourceFailed[source] = true
 			sourceWarnings = append(sourceWarnings, source+": "+safeLogError(err))
+			if manualSupported(source) && manualActionable(err) {
+				links:=manualFailedLinks(err,manualLinks(ctx,w.DB,registry,dog,anchors))
+				// A successful profile followed by a failed descendants
+				// lookup provides a useful exact human-browsable link.
+				if source==sccSource{
+					for _,item:=range found{if sccProfileID(item.Record.URL,false)!=""{links=append([]string{item.Record.URL},links...)}}
+				}
+				manualFailures[source]=manualFailure{reason:safeLogError(err),links:links}
+			}
 			sourceLog.Warn("registry lookup incomplete", "records", len(found), "offspring_candidates", childCount, "duration", time.Since(sourceStart), "error", safeLogError(err))
 		} else {
 			sourceLog.Info("registry lookup completed", "records", len(found), "offspring_candidates", childCount, "duration", time.Since(sourceStart))
@@ -497,6 +521,10 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		}
 	}
 
+	if e=saveManualFailures(ctx,tx,j,manualFailures);e!=nil{return e}
+	if len(manualFailures)>0{
+		note=fmt.Sprintf("%d manual queries; ",len(manualFailures))+note
+	}
 	_, e = tx.ExecContext(ctx, `UPDATE jobs SET state='done',error=$3,lease_until=NULL,updated_at=now() WHERE id=$1 AND attempts=$2 AND state='running'`, j.ID, j.Attempts, note)
 	if e != nil {
 		return e

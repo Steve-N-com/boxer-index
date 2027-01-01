@@ -13,6 +13,7 @@ const defaults={dog_id:0,ancestors:true,ancestor_limit:0,offspring:false,offspri
 let viewToken=0,searchTimer,noticeTimer,dogRequest=0;
 const dogList={page:1,size:50,query:new URLSearchParams(location.search).get('q')||''};
 const queueList={page:1,size:50};
+const manualList={page:1,size:25};
 function pageQuery(state,query){
  const params=new URLSearchParams({page:String(state.page),page_size:String(state.size)});
  if(query!==undefined)params.set('q',query);
@@ -22,7 +23,7 @@ function pagination(result,kind){
  const page=Number(result.page),size=Number(result.page_size),total=Number(result.total),pages=Number(result.total_pages);
  const first=total?(page-1)*size+1:0,last=Math.min(page*size,total);
  const button=(label,n,disabled)=>'<button type="button" class="secondary" data-list="'+kind+'" data-page="'+n+'"'+(disabled?' disabled':'')+'>'+label+'</button>';
- return '<div class="pagination" role="navigation" aria-label="'+(kind==='dogs'?'Dog list':'Indexing queue')+' pagination">'+
+ return '<div class="pagination" role="navigation" aria-label="'+(kind==='dogs'?'Dog list':kind==='manual'?'Manual queries':'Indexing queue')+' pagination">'+
  '<span class="pagination-count" role="status">'+(total?'Showing '+first.toLocaleString()+'–'+last.toLocaleString()+' of '+total.toLocaleString():'0 results')+'</span>'+
  '<div class="pagination-controls">'+button('First',1,page<=1)+button('Previous',page-1,page<=1)+
  '<label class="page-jump">Page <input type="number" required min="1" max="'+pages+'" value="'+page+'" data-page-jump="'+kind+'" aria-label="Page number"> of '+pages.toLocaleString()+'</label>'+
@@ -30,7 +31,7 @@ function pagination(result,kind){
  '<label class="page-size">Per page <select data-page-size="'+kind+'" aria-label="Results per page">'+[25,50,100,200].map(n=>'<option value="'+n+'"'+(n===size?' selected':'')+'>'+n+'</option>').join('')+'</select></label></div></div>';
 }
 async function setListPage(kind,page,size){
- const state=kind==='dogs'?dogList:queueList;
+ const state=kind==='dogs'?dogList:kind==='manual'?manualList:queueList;
  state.page=page;
  if(size!==undefined)state.size=size;
  if(kind==='dogs'){clearTimeout(searchTimer);await loadDogs()}
@@ -77,6 +78,65 @@ async function changeJob(b){
  }finally{jobMutationPending=false}
  await render();
 }
+const manualNames={'centrale-canine':'Centrale Canine / LOF Select','afboxer':'AFBoxer','afboxer-exhibitions':'AFBoxer exhibitions','cedia':'CEDIA'};
+function manualLink(url){
+ try{const u=new URL(url);if(u.protocol!=='https:'||u.username||u.password)return '';return '<a class="link" href="'+esc(u.href)+'" target="_blank" rel="noopener noreferrer">'+esc(u.href)+'</a>'}catch{return ''}
+}
+function manualCard(t){
+ return '<article class="conflict"><div class="panel-title"><h3>'+dogLink(t.dog_id,t.name)+'</h3>'+pill(t.state)+'</div><p><strong>'+esc(manualNames[t.source]||t.source)+'</strong> · '+esc(({up:'Ancestors',down:'Offspring',self:'Dog only','up-offspring':'Offspring ancestors'})[t.direction])+'</p><p class="help">'+esc(t.reason)+'</p><div class="actions"><a class="primary" href="#manual/'+Number(t.id)+'">Open manual query</a><button type="button" class="secondary" data-manual-dismiss="'+Number(t.id)+'">Dismiss</button></div></article>';
+}
+function manualDetailPage(data){
+ const t=data.task,d=data.dog;
+ const first=(t.links||[])[0]||'';
+ const scc=t.source==='centrale-canine';
+ const direct=first.includes('/chien/');
+ const linkList=(t.links||[]).map(u=>'<li>'+manualLink(u)+'</li>').join('');
+ const reg=(d.registrations||[]).map(r=>r.registry.toUpperCase()+' '+r.registration.toUpperCase()).join(' · ');
+ return pageHead('Manual query',manualNames[t.source]||t.source,'<a class="secondary" href="#manual">Back to manual queries</a>')+
+ '<div class="panel"><div class="panel-title"><h2>'+dogLink(d.id,d.name)+'</h2>'+pill(t.state)+'</div><p>'+esc([reg,d.dob,d.sex==='M'?'Male':d.sex==='F'?'Female':''].filter(Boolean).join(' · ')||'No registration or birth date known')+'</p><p class="help">'+esc(t.reason)+'</p><div class="actions"><button type="button" class="secondary" data-copy-query="'+esc(d.name)+'">Copy name</button>'+((d.registrations||[]).filter(r=>r.registry.toLowerCase()==='lof').map(r=>'<button type="button" class="secondary" data-copy-query="'+esc(r.registration)+'">Copy LOF</button>').join(''))+'</div><ol><li>Open the registry in your own browser and find the selected dog. Only use pages you are authorised to access.</li><li>'+ (scc?'Open the dog profile. Copy visible profile text (name, identity and Père/Mère). For offspring, save the profile first, then open Descendance and copy its named table with column headers.':'Open the relevant listing or exhibition catalogue and copy the visible table or page, including its labels and headings.')+'</li><li>Paste the page URL and copied content below. Preview and confirm the extracted records. Do not copy passwords, CAPTCHA answers or private contact information.</li></ol><ul>'+linkList+'</ul></div>'+
+ (t.state!=='pending'?empty('This task is no longer pending.'):'<div class="panel"><form id="manual-paste-form" data-id="'+Number(t.id)+'" class="form-section">'+
+ (scc?'<div class="field"><label for="manual-mode">Page content</label><select id="manual-mode"><option value="profile">Dog profile / parents</option>'+(t.direction==='down'?'<option value="offspring"'+(data.ready_for_offspring?' selected':'')+'>Descendance table</option>':'')+'</select></div>':'')+
+ '<div class="field"><label for="manual-url">Actual page URL</label><input id="manual-url" type="url" required maxlength="1000" value="'+esc(scc&&!direct?'':first)+'" placeholder="https://…"></div>'+
+ '<div class="field"><label for="manual-content">Copy and paste visible page content</label><textarea id="manual-content" rows="12" maxlength="2097152" required placeholder="Paste here using Ctrl+V or Cmd+V"></textarea><p class="help">Rich clipboard tables are interpreted when available. The original pasted content is not stored. Only named dogs and supported pedigree fields are extracted.</p></div>'+
+ '<label class="check"><input id="manual-permission" type="checkbox" required> I have permission to use this data and have checked that the page belongs to the correct dog.</label>'+
+ '<label class="check"><input id="manual-finish" type="checkbox" '+(t.direction==='down'?'':'checked')+'> Complete this task after saving (leave unchecked to paste another page)</label>'+
+ '<div class="actions"><button class="primary" type="submit">Preview extracted records</button><button type="button" class="secondary" data-manual-dismiss="'+Number(t.id)+'">Dismiss task</button></div><div id="manual-preview"></div></form></div>');
+}
+function manualPreviewHTML(preview){
+ const ref=r=>r?esc([r.name,r.registry&&r.registration?r.registry+' '+r.registration:'',r.dob].filter(Boolean).join(' · ')):'—';
+ const row=(r,kind)=>[esc(kind),ref(r),ref(r.sire),ref(r.dam),esc(r.sex||'—')];
+ const rows=[...(preview.profiles||[]).map(r=>row(r,'Selected dog')),...(preview.children||[]).map(r=>row(r,'Offspring candidate'))];
+ return '<h3>Review extracted records</h3><p class="help">Check the names and parent relationships before saving. Conflicting identities or unverified links go to conflict review; unrelated dogs are not imported.</p>'+table(['Evidence','Dog','Sire','Dam','Sex'],rows)+'<button type="button" class="primary" id="manual-confirm">Confirm and save</button>';
+}
+function mountManual(data){
+ const form=$('#manual-paste-form');if(!form)return;
+ const textarea=$('#manual-content'),preview=$('#manual-preview');
+ let rich='',payload=null,token=null;
+ const reset=()=>{payload=null;token=null;preview.innerHTML=''};
+ textarea.addEventListener('paste',ev=>{
+  rich=ev.clipboardData?.getData('text/html')||'';
+  // The paste event is the only point at which rich markup is captured;
+  // never display or execute it.
+  reset();
+  if(rich){const plain=ev.clipboardData.getData('text/plain');if(plain){ev.preventDefault();textarea.value=plain}}
+ });
+ textarea.addEventListener('input',()=>{rich='';reset()});
+ form.addEventListener('change',reset);$('#manual-url').addEventListener('input',reset);
+ form.onsubmit=async ev=>{
+  ev.preventDefault();reset();const button=form.querySelector('button[type="submit"]');button.disabled=true;
+  try{
+   const input={url:$('#manual-url').value.trim(),text:textarea.value,html:rich,mode:$('#manual-mode')?.value||'listing',finish:$('#manual-finish').checked};
+   if(input.text.length+input.html.length>2097152)throw Error('Paste a smaller section of the page (maximum 2 MB).');
+   const result=await api('manual-queries/'+Number(data.task.id)+'/paste',input);
+   payload=input;token=result.token;preview.innerHTML=manualPreviewHTML(result);
+   $('#manual-confirm').onclick=async()=>{
+    if(!payload||!token||!form.reportValidity())return;
+    const save=$('#manual-confirm');save.disabled=true;
+    try{const result=await api('manual-queries/'+Number(data.task.id)+'/paste',{...payload,token});notice(result.saved+' records saved; '+result.review+' sent to conflict review.');if(result.finished)location.hash='#manual';else{textarea.value='';rich='';reset();await render()}}catch(e){notice(e.message,true);save.disabled=false}
+   };
+  }catch(e){notice(e.message,true)}finally{button.disabled=false}
+ };
+}
 function rootCards(roots){return roots.length?'<div class="root-list">'+roots.map(r=>'<article class="root-card"><div class="root-top"><div><h2>'+dogLink(r.dog_id,r.name)+'</h2><p class="help">Next refresh: '+esc(r.enabled?date(r.next_run):'Paused')+'</p></div><div class="actions">'+pill(r.enabled?'enabled':'paused')+'<button class="secondary" data-edit="'+r.dog_id+'">Configure</button><button class="secondary" data-refresh="'+r.dog_id+'" '+(r.enabled?'':'disabled')+'>↻ Index now</button></div></div><div class="root-specs"><div><small>Ancestors</small><strong>'+esc(r.ancestors?gen(r.ancestor_limit):'Off')+'</strong></div><div><small>Offspring</small><strong>'+esc(r.offspring?gen(r.offspring_limit):'Off')+'</strong></div><div><small>Refresh interval</small><strong>'+r.refresh_hours+' hours</strong></div></div></article>').join('')+'</div>':empty('No indexing roots yet. Add a Boxer to start building your pedigree database.')}
 function renderSourceLocations(container,locations){
  if(!locations.length){container.textContent='No source links or filenames recorded yet. Older file imports can be reimported to capture their filenames.';container.className='empty';return}
@@ -119,12 +179,12 @@ async function render(){
  if(typeof pedigree!=='undefined')pedigree.dispose();
  const token=++viewToken,hash=location.hash.slice(1)||'overview',page=hash.split('/')[0],target=$('#view');
  const section=page==='dog'?'dogs':page;
- const titles={overview:'Overview',dogs:'Dogs',roots:'Indexing roots',pedigree:'Pedigree',sources:'Data sources',jobs:'Indexing queue',review:'Review conflicts'};
+ const titles={overview:'Overview',dogs:'Dogs',roots:'Indexing roots',pedigree:'Pedigree',sources:'Data sources',jobs:'Indexing queue',manual:'Manual queries',review:'Review conflicts'};
  document.querySelectorAll('nav a').forEach(el=>el.classList.toggle('active',el.dataset.nav===section));
  $('#breadcrumb').textContent='Workspace / '+(titles[section]||'Overview');
  try{
-  const status=await api('status');if(token!==viewToken)return;$('#review-count').textContent=status.conflicts||'';
-  let html='',sourceLocations=null;
+  const status=await api('status');if(token!==viewToken)return;$('#review-count').textContent=status.conflicts||'';if($('#manual-count'))$('#manual-count').textContent=status.manual_queries||'';
+  let html='',sourceLocations=null,manualData=null;
   if(page==='overview'){
    const [roots,jobs]=await Promise.all([api('roots'),api('jobs?page=1&page_size=8')]);if(token!==viewToken)return;
    html=pageHead('Pedigree overview','Build a connected pedigree database around the Boxers you choose.','<button class="primary" data-add>＋ Index a dog</button>')+
@@ -153,13 +213,18 @@ async function render(){
    '<div class="grid2"><div class="panel"><h2>Import records</h2><p class="sub">Upload a JSON or CSV export with stable source IDs.</p><form id="import-form" class="form-section"><div class="field"><label for="source-name">Source name</label><input id="source-name" list="registry-source-names" required maxlength="80" placeholder="e.g. My pedigree files"><datalist id="registry-source-names">'+(status.public_registries||[]).map(s=>'<option value="'+esc(s.id)+'">'+esc(s.name)+'</option>').join('')+'</datalist></div><div class="field"><label for="source-file">Data file</label><input id="source-file" type="file" accept=".json,.csv" required><p class="help">Up to 20 MB request size and 50,000 records. Reusing the same source name and IDs updates existing catalogue records.</p></div><div class="field"><label class="check"><input type="checkbox" required> I have permission to use these records in my private database.</label></div><button class="primary" type="submit">Import to catalogue</button></form></div>'+
    '<div class="panel"><h2>Connected sources</h2><p class="sub">Catalogue records are not counted as indexed dogs.</p><div class="form-section">'+(sources.length?table(['Source','Records'],sources.map(s=>[esc(s.source),s.count])):empty('No source files imported.'))+'<div class="conflict"><h3>Authorised API connector</h3>'+pill(status.api_enabled?'enabled':'disabled')+'<p class="help">Configured using the SOURCE_API_URL environment variable.</p></div></div></div></div><div class="panel"><h2>Public registries</h2><p class="sub">Enable supported sources with PUBLIC_REGISTRIES only after confirming permission.</p>'+table(['Source','Status','Capabilities'],(status.public_registries||[]).map(s=>['<a href="'+esc(s.url)+'" target="_blank" rel="noopener noreferrer">'+esc(s.name)+'</a>',pill(s.enabled?'enabled':'disabled'),esc(s.capability)+(s.terms_url?' · <a href="'+esc(s.terms_url)+'" target="_blank" rel="noopener noreferrer">Terms of use</a>':'')]))+'</div>';
   }else if(page==='jobs'){
-   const jobs=await api('jobs?'+pageQuery(queueList));if(token!==viewToken)return;queueList.page=jobs.page;html=pageHead('Indexing queue','Pause or cancel queued tasks, or resume paused tasks. Running tasks finish normally. Changes apply to the current indexing run.','<button class="secondary" id="queue-refresh">↻ Refresh queue</button>')+'<div class="stat-grid queue-stats">'+[['Queued',status.queued],['Running',status.running],['Paused',status.paused??0],['Cancelled',status.cancelled??0],['Failed',status.failed],['Review items',status.conflicts]].map(([l,n])=>'<div class="stat"><small>'+l+'</small><strong>'+n+'</strong></div>').join('')+'</div><div class="panel">'+bulkJobActions(status)+jobTable(jobs.items,true)+pagination(jobs,'jobs')+'</div>';
+   const jobs=await api('jobs?'+pageQuery(queueList));if(token!==viewToken)return;queueList.page=jobs.page;html=pageHead('Indexing queue','Pause or cancel queued tasks, or resume paused tasks. Running tasks finish normally. Changes apply to the current indexing run.','<div class="actions"><a class="secondary" href="#manual">Manual queries ('+Number(status.manual_queries||0)+')</a><button class="secondary" id="queue-refresh">↻ Refresh queue</button></div>')+'<div class="stat-grid queue-stats">'+[['Queued',status.queued],['Running',status.running],['Paused',status.paused??0],['Cancelled',status.cancelled??0],['Failed',status.failed],['Review items',status.conflicts]].map(([l,n])=>'<div class="stat"><small>'+l+'</small><strong>'+n+'</strong></div>').join('')+'</div><div class="panel">'+bulkJobActions(status)+jobTable(jobs.items,true)+pagination(jobs,'jobs')+'</div>';
+  }else if(page==='manual'){
+   const id=Number(hash.split('/')[1]);
+   if(id){manualData=await api('manual-queries/'+id);if(token!==viewToken)return;html=manualDetailPage(manualData)}
+   else{const tasks=await api('manual-queries?'+pageQuery(manualList));if(token!==viewToken)return;manualList.page=tasks.page;html=pageHead('Manual queries','Complete failed registry lookups in your own browser. Paste visible data; the application does not fetch these pages for you.')+'<div class="panel">'+(tasks.items.length?tasks.items.map(manualCard).join(''):empty('No pending manual queries.'))+pagination(tasks,'manual')+'</div>'}
   }else if(page==='review'){
    const rows=await api('conflicts');if(token!==viewToken)return;
    html=pageHead('Review conflicts','Compare the indexed value with the source report and choose which value to keep. Unverified identities and invalid pedigree links cannot be accepted automatically.')+'<div class="panel">'+(rows.length?rows.map(reviewCard).join(''):empty('No unresolved conflicts.'))+'</div>';
   }else{html=pageHead('Page not found','Choose a page from the navigation.')}
   if(token!==viewToken)return;target.innerHTML=html;if(sourceLocations!==null)renderSourceLocations($('#source-locations'),sourceLocations);
   if(page==='pedigree'){await pedigree.mount(hash,token)}
+  if(manualData)mountManual(manualData);
   if(page==='dogs'){
    $('#dog-search')?.addEventListener('input',()=>{
     clearTimeout(searchTimer);
@@ -201,6 +266,8 @@ document.addEventListener('click',async ev=>{
   else if(b.dataset.edit){const d=await api('dogs/'+b.dataset.edit);rootDialog(d.root||defaults,d.dog,d.dutch_dog_data_url||"",d.chiens_de_france_url||"",d.centrale_canine_url||"",d.working_dog_url||"")}
   else if(b.dataset.refresh){b.disabled=true;await api('roots/'+b.dataset.refresh+'/refresh',{});notice('Indexing run queued.');await render()}
   else if(b.dataset.jobAction||b.dataset.bulkJobAction){await changeJob(b)}
+  else if(b.dataset.copyQuery){await navigator.clipboard.writeText(b.dataset.copyQuery);notice('Copied to clipboard.')}
+  else if(b.dataset.manualDismiss){if(!window.confirm('Dismiss this manual query without saving? A later scheduled run may discover it again.'))return;b.disabled=true;await api('manual-queries/'+Number(b.dataset.manualDismiss)+'/dismiss',{});notice('Manual query dismissed.');if(location.hash.includes('/'))location.hash='#manual';else await render()}
   else if(b.dataset.review){b.disabled=true;await api('conflicts/'+b.dataset.review+'/resolve',{choice:b.dataset.choice,token:b.dataset.token});notice(b.dataset.choice==='incoming'?'Source value saved.':'Indexed value retained.');await render()}
   else if(b.dataset.ack){await api('conflicts/'+b.dataset.ack+'/ack',{});notice('Conflict acknowledged; no records were merged.');await render()}
   else if(b.dataset.list&&b.dataset.page){await setListPage(b.dataset.list,Number(b.dataset.page))}

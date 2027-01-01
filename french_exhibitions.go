@@ -296,9 +296,10 @@ func (s *PublicRegistry) exhibitionLookup(ctx context.Context,d Dog,ids map[stri
 			}
 		}
 		all=append(all,records...)
-		if e!=nil {warning=errors.Join(warning,e);archiveErr=e;continue}
+		if e!=nil {warning=errors.Join(warning,&manualPageError{location:u.String(),err:e});archiveErr=e;continue}
 		// A changed layout must not starve older catalogues; retain the
 		// diagnostic and retry after expiry, not on every dog lookup.
+		if parseErr!=nil{parseErr=&manualPageError{location:u.String(),err:parseErr}}
 		warning=errors.Join(warning,parseErr)
 		ttl:=15*time.Minute
 		if archived {ttl=7*24*time.Hour}
