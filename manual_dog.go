@@ -44,6 +44,8 @@ func (a App) manualDogSubmit(w http.ResponseWriter,r *http.Request){
  if e=lock(ctx,tx);e!=nil{a.fail(w,e);return}
  dog,e:=dogByID(ctx,tx,id);if e!=nil{a.fail(w,e);return}
  ids,e:=sourceIDs(ctx,tx,id);if e!=nil{a.fail(w,e);return}
+ other,e:=manualSCCProfileOwnedElsewhere(ctx,tx,source,in.URL,id);if e!=nil{a.fail(w,e);return}
+ if other{problem(w,409,"This LOF Select profile is already linked to another dog. Check the URL and review the existing identities.");return}
  task:=manualQuery{DogID:id,Name:dog.Name,Source:source,Direction:"manual"}
  saveUp,saveDown:=true,true
  if in.Mode=="combined"{saveUp=manualPagePresent(in.Pedigree);saveDown=manualPagePresent(in.Descendants)}

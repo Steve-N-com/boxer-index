@@ -158,3 +158,91 @@ func TestManualSCCNumericSaveIntegration(t *testing.T) {
  var detail struct{Task manualQuery `json:"task"`}
  if e:=json.Unmarshal(w.Body.Bytes(),&detail);w.Code!=200||e!=nil||len(detail.Task.Links)==0||detail.Task.Links[0]!=location{t.Fatalf("detail %d %s %v",w.Code,w.Body.String(),e)}
 }
+
+func foreignSCCText() string {
+ return strings.Replace(manualSCCText,"Né(e) le\n07 septembre 2020\nNuméro LOF\n123456/23456","Numéro LOF\nEtranger",1)
+}
+
+func TestManualSCCForeignProfile(t *testing.T) {
+ task:=manualQuery{Source:sccSource,Direction:"manual"}
+ dog:=Dog{Name:"Example Boxer",DOB:"2020-09-07",Sex:"M",Registrations:[]Ref{{Registry:"NHSB",Registration:"1234567"}}}
+ id:="6243952"
+ location:=sccOrigin+sccWSPath+id
+ in:=manualInput{URL:location,Mode:"profile",Text:foreignSCCText()}
+ if _,e:=manualParse(task,dog,nil,in,true,-1);e==nil{t.Fatal("unconfirmed incomplete profile accepted")}
+ in.ConfirmIdentity=true
+ p,e:=manualParse(task,dog,nil,in,true,-1)
+ if e!=nil||len(p.Profiles)!=1||len(p.Warnings)!=1||p.Profiles[0].ID!=id||p.Profiles[0].URL!=location||p.Profiles[0].DOB!=""||registrationKey(p.Profiles[0].Ref)!=""{t.Fatalf("foreign profile %+v %v",p,e)}
+ for _,bad:=range []string{
+  strings.Replace(in.Text,"Example Boxer","Different Boxer",1),
+  strings.Replace(in.Text,"Mâle","Femelle",1),
+  strings.Replace(in.Text,"Numéro LOF\nEtranger","Né(e) le\n08 septembre 2020\nNuméro LOF\nEtranger",1),
+  strings.Replace(in.Text,"Boxer\nSexe","Poodle\nSexe",1),
+ } {
+  invalid:=in;invalid.Text=bad
+  if _,e:=manualParse(task,dog,nil,invalid,true,-1);e==nil{t.Fatalf("confirmation accepted inconsistent profile %q",bad)}
+ }
+ // Foreign dogs may also be missing the LOF field entirely.
+ missing:=in;missing.Text=strings.Replace(in.Text,"Numéro LOF\nEtranger\n","",1)
+ if p,e:=manualParse(task,dog,nil,missing,true,-1);e!=nil||len(p.Profiles)!=1{t.Fatalf("missing LOF %+v %v",p,e)}
+ ids:=map[string]map[string]bool{sccSource:{id:true}}
+ in.ConfirmIdentity=false
+ if p,e:=manualParse(task,dog,ids,in,true,-1);e!=nil||len(p.Profiles)!=1||len(p.Warnings)!=0{t.Fatalf("known source ID %+v %v",p,e)}
+ in.Mode="offspring";in.ConfirmIdentity=true
+ table:="Nom\tSexe\tNuméro LOF\nExample Child\tFemelle\t123457"
+ in.Text=table
+ if _,e:=manualParse(task,dog,nil,in,true,-1);e==nil{t.Fatal("confirmation accepted table without verified parent")}
+ in.Text=strings.Replace(foreignSCCText(),"Pedigree\n","Descendance\n",1)+table
+ p,e=manualParse(task,dog,nil,in,true,-1)
+ if e!=nil||len(p.Profiles)!=1||len(p.Children)!=1||p.Children[0].Sire==nil||p.Children[0].Sire.ID!=id{t.Fatalf("foreign descendants %+v %v",p,e)}
+ in.Mode="combined";in.Text="";in.Pedigree=&manualPage{Text:foreignSCCText()};in.Descendants=&manualPage{Text:table}
+ p,e=manualParse(task,dog,nil,in,true,-1)
+ if e!=nil||len(p.Profiles)!=1||len(p.Children)!=1||len(p.SkippedSections)!=0||len(p.Warnings)!=1{t.Fatalf("combined foreign pages %+v %v",p,e)}
+ in.ConfirmIdentity=false
+ if _,e:=manualParse(task,dog,nil,in,true,-1);e==nil{t.Fatal("combined incomplete foreign profile accepted without confirmation")}
+}
+
+func TestManualSCCForeignSaveIntegration(t *testing.T) {
+ db:=testDB(t);ctx:=context.Background()
+ if _,e:=db.Exec(`INSERT INTO dogs(id,name,norm,dob,sex) VALUES(1,'Example Boxer','exampleboxer','2020-09-07','M');
+ INSERT INTO registrations(registry,number,dog_id) VALUES('nhsb','1234567',1);
+ SELECT setval('dogs_id_seq',1);`);e!=nil{t.Fatal(e)}
+ a:=App{DB:db}
+ id:="6243952";location:=sccOrigin+sccWSPath+id
+ in:=manualInput{URL:location,Mode:"combined",ConfirmIdentity:true,Pedigree:&manualPage{Text:foreignSCCText()},Descendants:&manualPage{Text:"Nom\tSexe\tNuméro LOF\nExample Child\tFemelle\t123457"}}
+ post:=func(want int)[]byte{
+  t.Helper()
+  r:=httptest.NewRequest("POST","/api/dogs/1/manual?source=centrale-canine",strings.NewReader(string(jsonBytes(in))))
+  r.SetPathValue("id","1");w:=httptest.NewRecorder();a.manualDogSubmit(w,r)
+  if w.Code!=want{t.Fatalf("HTTP %d want %d: %s",w.Code,want,w.Body.String())}
+  return w.Body.Bytes()
+ }
+ var p manualPreview
+ if e:=json.Unmarshal(post(200),&p);e!=nil||len(p.Profiles)!=1||len(p.Children)!=1{t.Fatalf("preview %+v %v",p,e)}
+ in.Token=p.Token
+ in.ConfirmIdentity=false;post(400)
+ in.ConfirmIdentity=true;post(200)
+ ids,e:=sourceIDs(ctx,db,1)
+ if e!=nil||!ids[sccSource][id]{t.Fatalf("source IDs %+v %v",ids,e)}
+ dog,e:=dogByID(ctx,db,1)
+ if e!=nil||dog.DOB!="2020-09-07"||len(dog.Registrations)!=1||registrationKey(dog.Registrations[0])!="nhsb:1234567"{t.Fatalf("foreign dog %+v %v",dog,e)}
+ var n int
+ if e:=db.QueryRow("SELECT count(*) FROM source_locations WHERE dog_id=1 AND location=$1",location).Scan(&n);e!=nil||n==0{t.Fatalf("source link %d %v",n,e)}
+ if e:=db.QueryRow("SELECT count(*) FROM dogs WHERE sire_id=1").Scan(&n);e!=nil||n!=1{t.Fatalf("offspring %d %v",n,e)}
+ // Subsequent table-only pages use the saved source ID without needing
+ // another profile or the foreign-name confirmation.
+ in.Token="";in.ConfirmIdentity=false;in.Pedigree=nil
+ if e:=json.Unmarshal(post(200),&p);e!=nil||len(p.Children)!=1{t.Fatalf("verified table %+v %v",p,e)}
+}
+
+func TestManualSCCForeignAlreadyLinkedIntegration(t *testing.T) {
+ db:=testDB(t)
+ if _,e:=db.Exec(`INSERT INTO dogs(id,name,norm,sex) VALUES(1,'Example Boxer','exampleboxer','M'),(2,'Other Boxer','otherboxer','M');
+ INSERT INTO observations(source,source_id,dog_id,payload) VALUES('centrale-canine','6243952',2,'{}');
+ SELECT setval('dogs_id_seq',2);`);e!=nil{t.Fatal(e)}
+ a:=App{DB:db}
+ in:=manualInput{URL:sccOrigin+sccWSPath+"6243952",Mode:"profile",Text:foreignSCCText(),ConfirmIdentity:true}
+ r:=httptest.NewRequest("POST","/api/dogs/1/manual?source=centrale-canine",strings.NewReader(string(jsonBytes(in))))
+ r.SetPathValue("id","1");w:=httptest.NewRecorder();a.manualDogSubmit(w,r)
+ if w.Code!=409{t.Fatalf("expected conflicting ownership rejection; HTTP %d: %s",w.Code,w.Body.String())}
+}

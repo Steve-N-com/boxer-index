@@ -113,7 +113,7 @@ function manualDetailPage(data){
  (scc&&d.sex!=='M'&&d.sex!=='F'?'<div class="field"><label for="manual-parent-sex">Selected dog’s sex</label><select id="manual-parent-sex"><option value="">Automatic (use verified profile)</option><option value="M">Male (sire)</option><option value="F">Female (dam)</option></select><p class="help">If the copied page omits the sex icon, select the verified sex to attach offspring to the correct parent.</p></div>':'')+
  (scc?field('manual-pedigree','Pedigree page',false)+field('manual-descendants','Descendants page',false):field('manual-content','Copy and paste visible page content',true))+
  '<p class="help">Rich clipboard tables are interpreted when available. The original pasted content is not stored. Only supported pedigree facts are extracted.'+(scc&&!standalone?' One paste serves all matching indexing requests. Follow-up jobs retain their individual generation limits.':'')+'</p>'+
- '<label class="check"><input id="manual-permission" type="checkbox" required> I have permission to use this data and have checked that the page belongs to the correct dog.</label>'+
+ '<label class="check"><input id="manual-permission" type="checkbox" required> I have permission to use this data and have checked that the page belongs to the correct dog.</label>'+(scc?'<p class="help">For foreign dogs without a published LOF number or matching birth date, this confirmation permits an exact-name profile match. Check the URL and pedigree carefully.</p>':'')+
  '<label class="check"><input id="manual-finish" type="checkbox" '+(standalone||!scc&&!(t.directions||[t.direction]).includes('down')?'checked':'')+'> '+(standalone?'Return to the dog after saving (leave unchecked to paste another page)':'Complete the supplied sections after saving (leave unchecked to paste another page)')+'</label>'+
  '<div class="actions"><button class="primary" type="submit">Preview extracted records</button>'+(standalone?'':'<button type="button" class="secondary" data-manual-dismiss="'+Number(t.id)+'">Dismiss task</button>')+'</div><div id="manual-preview"></div></form></div>');
 }
@@ -156,6 +156,7 @@ function mountManual(data){
    const input={url:$('#manual-url').value.trim(),mode:scc?'combined':'listing',finish:$('#manual-finish').checked};
    if(scc){
     const sex=$('#manual-parent-sex')?.value;if(sex)input.parent_sex=sex;
+    if($('#manual-permission')?.checked)input.confirm_identity=true;
     const pedigree=readField('manual-pedigree'),descendants=readField('manual-descendants');
     if(pedigree.text.trim()||pedigree.html.trim())input.pedigree=pedigree;
     if(descendants.text.trim()||descendants.html.trim())input.descendants=descendants;
