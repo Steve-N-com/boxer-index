@@ -86,21 +86,27 @@ function manualCard(t){
  return '<article class="conflict"><div class="panel-title"><h3>'+dogLink(t.dog_id,t.name)+'</h3>'+pill(t.state)+'</div><p><strong>'+esc(manualNames[t.source]||t.source)+'</strong> · '+esc(({up:'Ancestors',down:'Offspring',self:'Dog only','up-offspring':'Offspring ancestors'})[t.direction])+'</p><p class="help">'+esc(t.reason)+'</p><div class="actions"><a class="primary" href="#manual/'+Number(t.id)+'">Open manual query</a><button type="button" class="secondary" data-manual-dismiss="'+Number(t.id)+'">Dismiss</button></div></article>';
 }
 function manualDetailPage(data){
- const t=data.task,d=data.dog;
+ const t=data.task,d=data.dog,standalone=!!data.standalone;
  const first=(t.links||[])[0]||'';
  const scc=t.source==='centrale-canine';
  const direct=first.includes('/chien/');
  const linkList=(t.links||[]).map(u=>'<li>'+manualLink(u)+'</li>').join('');
  const reg=(d.registrations||[]).map(r=>r.registry.toUpperCase()+' '+r.registration.toUpperCase()).join(' · ');
- return pageHead('Manual query',manualNames[t.source]||t.source,'<a class="secondary" href="#manual">Back to manual queries</a>')+
- '<div class="panel"><div class="panel-title"><h2>'+dogLink(d.id,d.name)+'</h2>'+pill(t.state)+'</div><p>'+esc([reg,d.dob,d.sex==='M'?'Male':d.sex==='F'?'Female':''].filter(Boolean).join(' · ')||'No registration or birth date known')+'</p><p class="help">'+esc(t.reason)+'</p><div class="actions"><button type="button" class="secondary" data-copy-query="'+esc(d.name)+'">Copy name</button>'+((d.registrations||[]).filter(r=>r.registry.toLowerCase()==='lof').map(r=>'<button type="button" class="secondary" data-copy-query="'+esc(r.registration)+'">Copy LOF</button>').join(''))+'</div><ol><li>Open the registry in your own browser and find the selected dog. Only use pages you are authorised to access.</li><li>'+ (scc?'Open the dog profile and copy the entire visible page (Ctrl+A, Ctrl+C). The 3- or 5-generation pedigree is included when available. For offspring, switch to Descendance and copy the full page with the named puppy cards and the health table below them. Matching litter dates identify the other parent when unambiguous. Copy remaining pages separately.':'Open the relevant listing or exhibition catalogue and copy the visible table or page, including its labels and headings.')+'</li><li>Paste the page URL and copied content below. Preview and confirm the extracted records. Do not copy passwords, CAPTCHA answers or private contact information.</li></ol><ul>'+linkList+'</ul></div>'+
- (t.state!=='pending'?empty('This task is no longer pending.'):'<div class="panel"><form id="manual-paste-form" data-id="'+Number(t.id)+'" class="form-section">'+
- (scc?'<div class="field"><label for="manual-mode">Page content</label><select id="manual-mode"><option value="profile">Dog profile / full pedigree</option>'+(t.direction==='down'?'<option value="offspring"'+(data.ready_for_offspring?' selected':'')+'>Descendance page / named puppies</option>':'')+'</select></div>':'')+
+ const back=standalone?'<a class="secondary" href="#dog/'+Number(d.id)+'">Back to dog</a>':'<a class="secondary" href="#manual">Back to manual queries</a>';
+ const sources=standalone?'<div class="field"><label for="manual-source">Data source</label><select id="manual-source">'+Object.entries(manualNames).map(([id,name])=>'<option value="'+esc(id)+'"'+(id===t.source?' selected':'')+'>'+esc(name)+'</option>').join('')+'</select></div>':'';
+ const field=(id,label,required)=>'<div class="field"><label for="'+id+'">'+label+'</label><textarea id="'+id+'" rows="12" maxlength="2097152"'+(required?' required':'')+' placeholder="Paste here using Ctrl+V or Cmd+V"></textarea></div>';
+ return pageHead(standalone?'Add manual query data':'Manual query',manualNames[t.source]||t.source,back)+
+ '<div class="panel"><div class="panel-title"><h2>'+dogLink(d.id,d.name)+'</h2>'+(standalone?'':pill(t.state))+'</div><p>'+esc([reg,d.dob,d.sex==='M'?'Male':d.sex==='F'?'Female':''].filter(Boolean).join(' · ')||'No registration or birth date known')+'</p>'+
+ (standalone?'<p class="help">Import only the pages you provide. This does not start or change automatic indexing.</p>':'<p class="help">'+esc(t.reason)+'</p>')+
+ '<div class="actions"><button type="button" class="secondary" data-copy-query="'+esc(d.name)+'">Copy name</button>'+((d.registrations||[]).filter(r=>r.registry.toLowerCase()==='lof').map(r=>'<button type="button" class="secondary" data-copy-query="'+esc(r.registration)+'">Copy LOF</button>').join(''))+'</div><ol><li>Open the registry in your own browser and find the selected dog. Only use pages you are authorised to access.</li><li>'+
+ (scc?'Copy the entire Pedigree page and the Descendance page (Ctrl+A, Ctrl+C). Paste them into their separate fields below. Either field may be left blank. Copy additional descendants pages separately.':'Copy the relevant listing or exhibition catalogue, including its labels and headings.')+'</li><li>Paste the page URL and preview the extracted records. Do not copy passwords, CAPTCHA answers or private contact information.</li></ol><ul>'+linkList+'</ul></div>'+
+ (t.state!=='pending'?empty('This task is no longer pending.'):'<div class="panel"><form id="manual-paste-form" class="form-section">'+sources+
  '<div class="field"><label for="manual-url">Actual page URL</label><input id="manual-url" type="url" required maxlength="1000" value="'+esc(scc&&!direct?'':first)+'" placeholder="https://…"></div>'+
- '<div class="field"><label for="manual-content">Copy and paste visible page content</label><textarea id="manual-content" rows="12" maxlength="2097152" required placeholder="Paste here using Ctrl+V or Cmd+V"></textarea><p class="help">Rich clipboard tables are interpreted when available. The original pasted content is not stored. Only named dogs and supported pedigree fields are extracted.</p></div>'+
+ (scc?field('manual-pedigree','Pedigree page',false)+field('manual-descendants','Descendants page',false):field('manual-content','Copy and paste visible page content',true))+
+ '<p class="help">Rich clipboard tables are interpreted when available. The original pasted content is not stored. Only supported pedigree facts are extracted.'+(scc&&!standalone?' Data from the other direction is imported once, without starting automatic indexing in that direction.':'')+'</p>'+
  '<label class="check"><input id="manual-permission" type="checkbox" required> I have permission to use this data and have checked that the page belongs to the correct dog.</label>'+
- '<label class="check"><input id="manual-finish" type="checkbox" '+(t.direction==='down'?'':'checked')+'> Complete this task after saving (leave unchecked to paste another page)</label>'+
- '<div class="actions"><button class="primary" type="submit">Preview extracted records</button><button type="button" class="secondary" data-manual-dismiss="'+Number(t.id)+'">Dismiss task</button></div><div id="manual-preview"></div></form></div>');
+ '<label class="check"><input id="manual-finish" type="checkbox" '+(standalone||!scc&&t.direction!=='down'?'checked':'')+'> '+(standalone?'Return to the dog after saving (leave unchecked to paste another page)':'Complete this task after saving (leave unchecked to paste another page)')+'</label>'+
+ '<div class="actions"><button class="primary" type="submit">Preview extracted records</button>'+(standalone?'':'<button type="button" class="secondary" data-manual-dismiss="'+Number(t.id)+'">Dismiss task</button>')+'</div><div id="manual-preview"></div></form></div>');
 }
 function manualPreviewHTML(preview){
  const ref=r=>r?esc([r.name,r.registry&&r.registration?r.registry+' '+r.registration:'',r.dob].filter(Boolean).join(' · ')):'—';
@@ -111,31 +117,49 @@ function manualPreviewHTML(preview){
 }
 function mountManual(data){
  const form=$('#manual-paste-form');if(!form)return;
- const textarea=$('#manual-content'),preview=$('#manual-preview');
- let rich='',payload=null,token=null;
- const reset=()=>{payload=null;token=null;preview.innerHTML=''};
- textarea.addEventListener('paste',ev=>{
-  rich=ev.clipboardData?.getData('text/html')||'';
-  // The paste event is the only point at which rich markup is captured;
-  // never display or execute it.
-  reset();
-  if(rich){const plain=ev.clipboardData.getData('text/plain');if(plain){ev.preventDefault();textarea.value=plain}}
- });
- textarea.addEventListener('input',()=>{rich='';reset()});
+ const preview=$('#manual-preview'),standalone=!!data.standalone,scc=data.task.source==='centrale-canine';
+ const endpoint=standalone?'dogs/'+Number(data.dog.id)+'/manual?source='+encodeURIComponent(data.task.source):'manual-queries/'+Number(data.task.id)+'/paste';
+ const fields=scc?['manual-pedigree','manual-descendants']:['manual-content'];
+ const rich=new Map();
+ let payload=null,token=null,revision=0;
+ const reset=()=>{revision++;payload=null;token=null;preview.innerHTML=''};
+ for(const id of fields){
+  const area=$('#'+id);
+  area.addEventListener('paste',ev=>{
+   const markup=ev.clipboardData?.getData('text/html')||'';
+   reset();rich.set(id,markup);
+   // Only capture rich markup from the clipboard; never render it.
+   if(markup){const plain=ev.clipboardData.getData('text/plain');if(plain){ev.preventDefault();area.value=plain}}
+  });
+  area.addEventListener('input',()=>{rich.delete(id);reset()});
+ }
+ const source=$('#manual-source');
+ if(source)source.addEventListener('change',()=>{location.hash='#manual-dog/'+Number(data.dog.id)+'/'+encodeURIComponent(source.value)});
  form.addEventListener('change',reset);$('#manual-url').addEventListener('input',reset);
+ const readField=id=>{
+  const value={text:$('#'+id).value,html:rich.get(id)||''};
+  if(value.text.length+value.html.length>2097152)throw Error('Paste a smaller section of the page (maximum 2 MB per field).');
+  return value;
+ };
  form.onsubmit=async ev=>{
-  ev.preventDefault();reset();const button=form.querySelector('button[type="submit"]');button.disabled=true;
+  ev.preventDefault();reset();const current=revision,button=form.querySelector('button[type="submit"]');button.disabled=true;
   try{
-   const input={url:$('#manual-url').value.trim(),text:textarea.value,html:rich,mode:$('#manual-mode')?.value||'listing',finish:$('#manual-finish').checked};
-   if(input.text.length+input.html.length>2097152)throw Error('Paste a smaller section of the page (maximum 2 MB).');
-   const result=await api('manual-queries/'+Number(data.task.id)+'/paste',input);
+   const input={url:$('#manual-url').value.trim(),mode:scc?'combined':'listing',finish:$('#manual-finish').checked};
+   if(scc){
+    const pedigree=readField('manual-pedigree'),descendants=readField('manual-descendants');
+    if(pedigree.text.trim()||pedigree.html.trim())input.pedigree=pedigree;
+    if(descendants.text.trim()||descendants.html.trim())input.descendants=descendants;
+    if(!input.pedigree&&!input.descendants)throw Error('Paste a pedigree page, a descendants page, or both.');
+   }else Object.assign(input,readField('manual-content'));
+   const result=await api(endpoint,input);
+   if(current!==revision)return;
    payload=input;token=result.token;preview.innerHTML=manualPreviewHTML(result);
    $('#manual-confirm').onclick=async()=>{
     if(!payload||!token||!form.reportValidity())return;
     const save=$('#manual-confirm');save.disabled=true;
-    try{const result=await api('manual-queries/'+Number(data.task.id)+'/paste',{...payload,token});notice(result.saved+' records saved; '+result.review+' sent to conflict review.');if(result.finished)location.hash='#manual';else{textarea.value='';rich='';reset();await render()}}catch(e){notice(e.message,true);save.disabled=false}
+    try{const result=await api(endpoint,{...payload,token});notice(result.saved+' records saved; '+result.review+' sent to conflict review.');if(result.finished)location.hash=standalone?'#dog/'+Number(data.dog.id):'#manual';else{for(const id of fields)$('#'+id).value='';rich.clear();reset();await render()}}catch(e){notice(e.message,true);save.disabled=false}
    };
-  }catch(e){notice(e.message,true)}finally{button.disabled=false}
+  }catch(e){if(current===revision)notice(e.message,true)}finally{button.disabled=false}
  };
 }
 function rootCards(roots){return roots.length?'<div class="root-list">'+roots.map(r=>'<article class="root-card"><div class="root-top"><div><h2>'+dogLink(r.dog_id,r.name)+'</h2><p class="help">Next refresh: '+esc(r.enabled?date(r.next_run):'Paused')+'</p></div><div class="actions">'+pill(r.enabled?'enabled':'paused')+'<button class="secondary" data-edit="'+r.dog_id+'">Configure</button><button class="secondary" data-refresh="'+r.dog_id+'" '+(r.enabled?'':'disabled')+'>↻ Index now</button></div></div><div class="root-specs"><div><small>Ancestors</small><strong>'+esc(r.ancestors?gen(r.ancestor_limit):'Off')+'</strong></div><div><small>Offspring</small><strong>'+esc(r.offspring?gen(r.offspring_limit):'Off')+'</strong></div><div><small>Refresh interval</small><strong>'+r.refresh_hours+' hours</strong></div></div></article>').join('')+'</div>':empty('No indexing roots yet. Add a Boxer to start building your pedigree database.')}
@@ -179,7 +203,7 @@ function reviewCard(c){
 async function render(){
  if(typeof pedigree!=='undefined')pedigree.dispose();
  const token=++viewToken,hash=location.hash.slice(1)||'overview',page=hash.split('/')[0],target=$('#view');
- const section=page==='dog'?'dogs':page;
+ const section=page==='dog'||page==='manual-dog'?'dogs':page;
  const titles={overview:'Overview',dogs:'Dogs',roots:'Indexing roots',pedigree:'Pedigree',sources:'Data sources',jobs:'Indexing queue',manual:'Manual queries',review:'Review conflicts'};
  document.querySelectorAll('nav a').forEach(el=>el.classList.toggle('active',el.dataset.nav===section));
  $('#breadcrumb').textContent='Workspace / '+(titles[section]||'Overview');
@@ -198,7 +222,7 @@ async function render(){
   }else if(page==='dog'){
    const id=Number(hash.split('/')[1]);const data=await api('dogs/'+id);if(token!==viewToken)return;const d=data.dog;sourceLocations=data.source_locations||[];
    const node=(p,role)=>p?'<a class="tree-node" href="#dog/'+p.id+'"><small>'+role+'</small><strong>'+esc(p.name)+'</strong><small>'+esc(p.dob||'Unknown birth date')+'</small></a>':'<div class="tree-node"><small>'+role+'</small><strong>Unknown</strong></div>';
-   html=pageHead(d.name,'Dog #'+d.id+' · '+(d.sex==='M'?'Male':d.sex==='F'?'Female':'Unknown sex'),'<div class="actions"><a class="secondary" href="#pedigree/'+d.id+'">Visualize pedigree</a><button class="primary" data-edit="'+d.id+'">'+(data.root?'Configure indexing':'Index this dog')+'</button></div>')+
+   html=pageHead(d.name,'Dog #'+d.id+' · '+(d.sex==='M'?'Male':d.sex==='F'?'Female':'Unknown sex'),'<div class="actions"><a class="secondary" href="#pedigree/'+d.id+'">Visualize pedigree</a><a class="secondary" href="#manual-dog/'+Number(d.id)+'">Add manual query data</a><button class="primary" data-edit="'+d.id+'">'+(data.root?'Configure indexing':'Index this dog')+'</button></div>')+
    '<div class="grid2"><div class="panel"><h2>Dog details</h2><div class="detail-grid"><div><small>Date of birth</small>'+esc(d.dob||'Unknown')+'</div><div><small>Colour</small>'+esc(d.colour||'Unknown')+'</div></div><h2>Registrations</h2>'+ (d.registrations.length?table(['Registry','Number'],d.registrations.map(r=>[esc(r.registry.toUpperCase()),esc(r.registration.toUpperCase())])):empty('No verified registration'))+'</div>'+
    '<div class="panel"><h2>Parentage</h2><p class="sub">Select a parent to continue through the pedigree.</p><div class="parent-tree"><div class="tree-node current"><small>Selected dog</small><strong>'+esc(d.name)+'</strong></div><div class="connector"></div><div class="tree-parents">'+node(data.parents.sire,'Sire')+node(data.parents.dam,'Dam')+'</div></div></div></div>'+
    '<div class="panel"><h2>Indexed offspring ('+data.children.length+')</h2>'+(data.children.length?table(['Name','Birth date','Sex'],data.children.map(x=>[dogLink(x.id,x.name),esc(x.dob||'—'),esc(x.sex||'—')])):empty('No indexed offspring. Enable offspring indexing to look for descendants.'))+'</div>'+
@@ -215,6 +239,10 @@ async function render(){
    '<div class="panel"><h2>Connected sources</h2><p class="sub">Catalogue records are not counted as indexed dogs.</p><div class="form-section">'+(sources.length?table(['Source','Records'],sources.map(s=>[esc(s.source),s.count])):empty('No source files imported.'))+'<div class="conflict"><h3>Authorised API connector</h3>'+pill(status.api_enabled?'enabled':'disabled')+'<p class="help">Configured using the SOURCE_API_URL environment variable.</p></div></div></div></div><div class="panel"><h2>Public registries</h2><p class="sub">Enable supported sources with PUBLIC_REGISTRIES only after confirming permission.</p>'+table(['Source','Status','Capabilities'],(status.public_registries||[]).map(s=>['<a href="'+esc(s.url)+'" target="_blank" rel="noopener noreferrer">'+esc(s.name)+'</a>',pill(s.enabled?'enabled':'disabled'),esc(s.capability)+(s.terms_url?' · <a href="'+esc(s.terms_url)+'" target="_blank" rel="noopener noreferrer">Terms of use</a>':'')]))+'</div>';
   }else if(page==='jobs'){
    const jobs=await api('jobs?'+pageQuery(queueList));if(token!==viewToken)return;queueList.page=jobs.page;html=pageHead('Indexing queue','Pause or cancel queued tasks, or resume paused tasks. Running tasks finish normally. Changes apply to the current indexing run.','<div class="actions"><a class="secondary" href="#manual">Manual queries ('+Number(status.manual_queries||0)+')</a><button class="secondary" id="queue-refresh">↻ Refresh queue</button></div>')+'<div class="stat-grid queue-stats">'+[['Queued',status.queued],['Running',status.running],['Paused',status.paused??0],['Cancelled',status.cancelled??0],['Failed',status.failed],['Review items',status.conflicts]].map(([l,n])=>'<div class="stat"><small>'+l+'</small><strong>'+n+'</strong></div>').join('')+'</div><div class="panel">'+bulkJobActions(status)+jobTable(jobs.items,true)+pagination(jobs,'jobs')+'</div>';
+  }else if(page==='manual-dog'){
+   const id=Number(hash.split('/')[1]),source=hash.split('/')[2]||'centrale-canine';
+   if(!Number.isSafeInteger(id)||id<1||!Object.hasOwn(manualNames,source))throw Error('Invalid dog or source.');
+   manualData=await api('dogs/'+id+'/manual?source='+encodeURIComponent(source));if(token!==viewToken)return;html=manualDetailPage(manualData);
   }else if(page==='manual'){
    const id=Number(hash.split('/')[1]);
    if(id){manualData=await api('manual-queries/'+id);if(token!==viewToken)return;html=manualDetailPage(manualData)}

@@ -197,3 +197,56 @@ test('manual full-page preview shows ancestor generations and escaped warnings',
   assert.match(html,/Father<\/td><td>Grandfather/);
   assert.match(html,/Incomplete &lt;chart&gt;/);
 });
+
+test('Centrale Canine manual query renders two independent optional paste fields',()=>{
+ const {run}=fixture(async()=>response({}),'#manual/1');
+ const html=run("manualDetailPage({task:{id:1,dog_id:8,source:'centrale-canine',state:'pending',direction:'up',links:[]},dog:{id:8,name:'Test Boxer',registrations:[]}})");
+ assert.match(html,/id="manual-pedigree"/);
+ assert.match(html,/id="manual-descendants"/);
+ assert.doesNotMatch(html,/id="manual-mode"/);
+ assert.doesNotMatch(html,/id="manual-pedigree"[^>]* required/);
+ assert.doesNotMatch(html,/id="manual-descendants"[^>]* required/);
+ const standalone=run("manualDetailPage({standalone:true,task:{source:'centrale-canine',state:'pending',links:[]},dog:{id:8,name:'Test Boxer',registrations:[]}})");
+ assert.match(standalone,/id="manual-source"/);
+ assert.match(standalone,/#dog\/8">Back to dog/);
+ assert.doesNotMatch(standalone,/data-manual-dismiss/);
+});
+
+test('existing dog details expose standalone manual import',async()=>{
+ const {run,elements}=fixture(async url=>{
+  if(url==='/api/status')return response({conflicts:0});
+  assert.equal(url,'/api/dogs/8');
+  return response({dog:{id:8,name:'Test Boxer',registrations:[]},parents:{},children:[],observations:[],source_locations:[]});
+ },'#dog/8');
+ elements.set('#source-locations',{});
+ await run('render()');
+ assert.match(elements.get('#view').innerHTML,/#manual-dog\/8">Add manual query data/);
+});
+
+test('standalone combined preview sends each clipboard field independently',async()=>{
+ const requests=[];
+ const {run,elements}=fixture(async(url,options)=>{
+  requests.push({url,body:JSON.parse(options.body)});
+  return response({profiles:[],ancestors:[],children:[],token:'test-token'});
+ },'#manual-dog/8');
+ const area=value=>({value,handlers:{},addEventListener(event,fn){this.handlers[event]=fn}});
+ const pedigree=area('pedigree text'),descendants=area('descendants text');
+ const button={disabled:false},form={addEventListener(){},querySelector(){return button},reportValidity(){return true}};
+ elements.set('#manual-paste-form',form);
+ elements.set('#manual-preview',{innerHTML:''});
+ elements.set('#manual-pedigree',pedigree);
+ elements.set('#manual-descendants',descendants);
+ elements.set('#manual-url',area('https://www.centrale-canine.fr/lofselect/chien/test-boxer-8'));
+ elements.set('#manual-finish',{checked:false});
+ elements.set('#manual-confirm',{});
+ run("mountManual({standalone:true,dog:{id:8},task:{source:'centrale-canine'}})");
+ const paste=(field,markup)=>field.handlers.paste({clipboardData:{getData:type=>type==='text/html'?markup:field.value},preventDefault(){}});
+ paste(pedigree,'<p>Pedigree</p>');
+ paste(descendants,'<p>Descendants</p>');
+ await form.onsubmit({preventDefault(){}});
+ assert.equal(requests[0].url,'/api/dogs/8/manual?source=centrale-canine');
+ assert.equal(requests[0].body.mode,'combined');
+ assert.deepEqual(requests[0].body.pedigree,{text:'pedigree text',html:'<p>Pedigree</p>'});
+ assert.deepEqual(requests[0].body.descendants,{text:'descendants text',html:'<p>Descendants</p>'});
+ assert.equal(requests[0].body.finish,false);
+});
