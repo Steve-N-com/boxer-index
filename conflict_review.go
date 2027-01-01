@@ -37,12 +37,14 @@ type reviewItem struct {
  MergeFrom int64 `json:"merge_from,omitempty"`
  MergeBlocked string `json:"merge_blocked,omitempty"`
  MergeWarning string `json:"merge_warning,omitempty"`
+ ValueOptions []reviewValueOption `json:"value_options,omitempty"`
  Token string `json:"token"`
  currentKey string
  incomingKey string
  ref Ref
  record Record
  parentReportLocations []SourceLocation
+ preserveObservation bool
 }
 type reviewEvidence struct {
  Source string `json:"source"`
@@ -277,11 +279,15 @@ func prepareReview(ctx context.Context,q querier,c *reviewItem) error {
  // evidence, not as the accepted value.
  currentRaw,e:=indexedReviewRaw(ctx,q,d,parent);if e!=nil{return e}
  c.CurrentRaw=currentRaw
+ if c.Field!=""{
+  c.ValueOptions,e=reviewValueOptions(ctx,q,*c,d,parent);if e!=nil{return e}
+ }
  if c.Reason==identityReviewReason{
   c.Token=fmt.Sprintf("%x",sha256.Sum256(jsonBytes([]any{c.ID,d,c.Payload,c.Candidates})))
  }else if c.Reason==dogIdentityReason{
   c.Token=fmt.Sprintf("%x",sha256.Sum256(jsonBytes([]any{c.ID,d,c.Payload,mergePlan,c.currentKey,c.incomingKey})))
  }else{c.Token=fmt.Sprintf("%x",sha256.Sum256([]byte(fmt.Sprintf("%d:%s:%s:%s",c.ID,c.currentKey,c.incomingKey,c.Payload))))}
+ if c.Field!=""{c.Token=fmt.Sprintf("%x",sha256.Sum256(jsonBytes([]any{c.Token,c.ValueOptions,c.CurrentRaw})))}
  return nil
 }
 
@@ -420,8 +426,9 @@ func applyReview(ctx context.Context,tx *sql.Tx,c reviewItem) error{
  if c.Field!="sire"&&c.Field!="dam"{
   // Preserve the actual report, including unselected fields. Do not copy
   // those other fields to the canonical dog.
-  _,e=tx.ExecContext(ctx,`INSERT INTO observations(source,source_id,dog_id,payload) VALUES($1,$2,$3,$4)
-    ON CONFLICT(source,source_id) DO UPDATE SET payload=EXCLUDED.payload,observed_at=now() WHERE observations.dog_id=EXCLUDED.dog_id`,c.Source,c.SourceID,d.ID,string(c.Payload))
+  onConflict:="DO UPDATE SET payload=EXCLUDED.payload,observed_at=now() WHERE observations.dog_id=EXCLUDED.dog_id"
+  if c.preserveObservation{onConflict="DO NOTHING"}
+  _,e=tx.ExecContext(ctx,`INSERT INTO observations(source,source_id,dog_id,payload) VALUES($1,$2,$3,$4) ON CONFLICT(source,source_id) `+onConflict,c.Source,c.SourceID,d.ID,string(c.Payload))
   if e!=nil{return e}
   s:=Sourced{Source:c.Source,Record:c.record}
   if len(c.IncomingSources)>0{s.Record.URL=c.IncomingSources[0].URL;s.Filenames=c.IncomingSources[0].Files}
@@ -432,9 +439,9 @@ func applyReview(ctx context.Context,tx *sql.Tx,c reviewItem) error{
 
 func (a App) resolveReview(w http.ResponseWriter,r *http.Request){
  id,ok:=pathID(w,r);if !ok{return}
- var in struct{Choice string `json:"choice"`;Token string `json:"token"`;Candidate int `json:"candidate,omitempty"`}
+ var in struct{Choice string `json:"choice"`;Token string `json:"token"`;Candidate int `json:"candidate,omitempty"`;Option *int `json:"option,omitempty"`}
  if !decode(w,r,&in){return}
- if in.Choice!="current"&&in.Choice!="current_with_source"&&in.Choice!="incoming"&&in.Choice!="merge"&&in.Choice!="separate"&&in.Choice!="merge_dog"{problem(w,400,"Choose a value or identity decision");return}
+ if in.Choice!="current"&&in.Choice!="current_with_source"&&in.Choice!="incoming"&&in.Choice!="merge"&&in.Choice!="separate"&&in.Choice!="merge_dog"&&in.Choice!="value_choice"{problem(w,400,"Choose a value or identity decision");return}
  ctx:=r.Context();tx,e:=a.DB.BeginTx(ctx,nil);if e!=nil{a.fail(w,e);return};defer tx.Rollback()
  if e=lock(ctx,tx);e!=nil{a.fail(w,e);return}
  c,e:=scanReview(tx.QueryRowContext(ctx,"SELECT "+reviewCols+" FROM conflicts WHERE id=$1 AND NOT resolved FOR UPDATE",id))
@@ -465,6 +472,13 @@ func (a App) resolveReview(w http.ResponseWriter,r *http.Request){
   return
  }
 
+ if in.Choice=="value_choice"{
+  if in.Option==nil||c.Field==""{problem(w,400,"Choose an available field value");return}
+  if e=applyValueChoice(ctx,tx,c,*in.Option);e!=nil{
+   if errors.Is(e,errReviewInvalid)||errors.Is(e,errConflict){problem(w,409,"The selected value conflicts with an existing identity or pedigree relationship. No changes were saved.");return}
+   a.fail(w,e);return
+  }
+ }
  if in.Choice=="current_with_source"{
   if e=keepParentWithSource(ctx,tx,c);e!=nil{
    if errors.Is(e,errReviewInvalid){problem(w,409,"No source link or filename is available for this parent conflict. No changes were saved.");return}
@@ -477,7 +491,7 @@ func (a App) resolveReview(w http.ResponseWriter,r *http.Request){
    a.fail(w,e);return
   }
  }
- if c.Field!=""&&c.Field!="sire"&&c.Field!="dam"{
+ if in.Choice!="value_choice"&&c.Field!=""&&c.Field!="sire"&&c.Field!="dam"{
   accepted,rejected:=c.currentKey,c.incomingKey
   if in.Choice=="incoming"{accepted,rejected=rejected,accepted}
   if accepted!=""&&rejected!=""{
