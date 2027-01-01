@@ -33,6 +33,10 @@ type reviewItem struct {
  Candidates []reviewEvidence `json:"candidates"`
  CanAccept bool `json:"can_accept"`
  CanKeepSource bool `json:"can_keep_source,omitempty"`
+ CanMergeDog bool `json:"can_merge_dog,omitempty"`
+ MergeFrom int64 `json:"merge_from,omitempty"`
+ MergeBlocked string `json:"merge_blocked,omitempty"`
+ MergeWarning string `json:"merge_warning,omitempty"`
  Token string `json:"token"`
  currentKey string
  incomingKey string
@@ -197,6 +201,12 @@ func prepareReview(ctx context.Context,q querier,c *reviewItem) error {
    if len(fields)==1{c.Field=fields[0];reason:="conflicting "+c.Field;if c.Field=="dob"{reason="conflicting birth date"};c.Explanation=explanations(reason)}
   }
  }
+ var mergePlan dogMergePlan
+ if c.Reason==dogIdentityReason{
+  mergePlan,e=directDogMergePlan(ctx,q,d,c.Source,c.SourceID,c.record);if e!=nil{return e}
+  c.CanMergeDog,c.MergeFrom,c.MergeBlocked,c.MergeWarning=mergePlan.Allowed,mergePlan.Donor.ID,mergePlan.Blocked,mergePlan.Warning
+  if c.CanMergeDog{c.Explanation="The source profile is compatible with the indexed identity. If you have verified that these are the same dog, merge the source data. Existing nonempty values and parent links are retained; disagreements remain subject to review."}
+ }
  c.Current=describeDog(d)
  c.Incoming=describeRef(c.ref)
  incoming,e:=evidenceFor(ctx,q,c.Source,c.SourceID,c.record);if e!=nil{return e}
@@ -269,6 +279,8 @@ func prepareReview(ctx context.Context,q querier,c *reviewItem) error {
  c.CurrentRaw=currentRaw
  if c.Reason==identityReviewReason{
   c.Token=fmt.Sprintf("%x",sha256.Sum256(jsonBytes([]any{c.ID,d,c.Payload,c.Candidates})))
+ }else if c.Reason==dogIdentityReason{
+  c.Token=fmt.Sprintf("%x",sha256.Sum256(jsonBytes([]any{c.ID,d,c.Payload,mergePlan,c.currentKey,c.incomingKey})))
  }else{c.Token=fmt.Sprintf("%x",sha256.Sum256([]byte(fmt.Sprintf("%d:%s:%s:%s",c.ID,c.currentKey,c.incomingKey,c.Payload))))}
  return nil
 }
@@ -422,13 +434,24 @@ func (a App) resolveReview(w http.ResponseWriter,r *http.Request){
  id,ok:=pathID(w,r);if !ok{return}
  var in struct{Choice string `json:"choice"`;Token string `json:"token"`;Candidate int `json:"candidate,omitempty"`}
  if !decode(w,r,&in){return}
- if in.Choice!="current"&&in.Choice!="current_with_source"&&in.Choice!="incoming"&&in.Choice!="merge"&&in.Choice!="separate"{problem(w,400,"Choose a value or identity decision");return}
+ if in.Choice!="current"&&in.Choice!="current_with_source"&&in.Choice!="incoming"&&in.Choice!="merge"&&in.Choice!="separate"&&in.Choice!="merge_dog"{problem(w,400,"Choose a value or identity decision");return}
  ctx:=r.Context();tx,e:=a.DB.BeginTx(ctx,nil);if e!=nil{a.fail(w,e);return};defer tx.Rollback()
  if e=lock(ctx,tx);e!=nil{a.fail(w,e);return}
  c,e:=scanReview(tx.QueryRowContext(ctx,"SELECT "+reviewCols+" FROM conflicts WHERE id=$1 AND NOT resolved FOR UPDATE",id))
  if e!=nil{a.fail(w,e);return}
  if e=prepareReview(ctx,tx,&c);e!=nil{a.fail(w,e);return}
  if c.Token!=in.Token{problem(w,409,"This conflict changed. Refresh the review before choosing.");return}
+ if in.Choice=="merge_dog"{
+  target,err:=mergeDirectDogReview(ctx,tx,c)
+  if err!=nil{
+   if errors.Is(err,errReviewInvalid)||errors.Is(err,errConflict){problem(w,409,"The dogs cannot be merged safely. No changes were saved. Refresh the review and check the identity and pedigree.");return}
+   a.fail(w,err);return
+  }
+  if _,e=tx.ExecContext(ctx,"UPDATE conflicts SET resolved=true,resolution='merge_dog',resolved_at=now() WHERE id=$1",id);e!=nil{a.fail(w,e);return}
+  if e=tx.Commit();e!=nil{a.fail(w,e);return}
+  logger(ctx).Info("dog identity merged","conflict_id",id,"dog_id",target,"absorbed_dog_id",c.MergeFrom)
+  writeJSON(w,200,map[string]any{"ok":true,"dog_id":target});return
+ }
  if in.Choice=="merge"||in.Choice=="separate"{
   target,complete,err:=applyIdentityReview(ctx,tx,c,in.Candidate,in.Choice)
   if err!=nil{

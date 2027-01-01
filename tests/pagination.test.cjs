@@ -384,3 +384,16 @@ test('parent conflict can keep indexed parent and retain disputed source evidenc
  const missing=run("reviewCard({id:9,source:'registry',field:'dam',reason:'conflicting dam',current:'Indexed Dam',incoming:'Different Dam',token:'abc'})");
  assert.doesNotMatch(missing,/data-choice="current_with_source"/);
 });
+
+test('single conflicting dog identity offers a compatible data merge',()=>{
+ const {run}=fixture(async()=>response({}),'#review');
+ const html=run("reviewCard({id:9,dog_id:8,dog_name:'Hannibal Optima Grata',source:'boxeren',reason:'conflicting dog identity',current:'Hannibal Optima Grata',incoming:'Hannibal Optima grata · born 2006-06-24',token:'abc',can_merge_dog:true,merge_from:17,merge_warning:'Review differing parents'})");
+ assert.match(html,/data-choice="merge_dog"/);
+ assert.match(html,/data-merge-from="17"/);
+ assert.match(html,/Merge data into indexed dog/);
+ assert.match(html,/Dog #17/);
+ assert.match(html,/Review differing parents/);
+ const blocked=run("reviewCard({id:9,source:'boxeren',reason:'conflicting dog identity',token:'abc',merge_blocked:'Registration differs'})");
+ assert.doesNotMatch(blocked,/data-choice="merge_dog"/);
+ assert.match(blocked,/Merge unavailable: Registration differs/);
+});
