@@ -105,7 +105,7 @@ func identityOwners(ctx context.Context,q querier,source string,r Ref)(map[int64
 		if e != nil {
 			return nil, e
 		}
-		// Distinct numbers from the same registry are contrary evidence, not aliases.
+		// Distinct incompatible numbers from the same registry are contrary evidence. LOF variants can be compatible, but never supply an exact ownership match by themselves.
 		for _, id := range ids {
 			d, e := dogByID(ctx, q, id)
 			if e != nil {
@@ -186,6 +186,9 @@ func resolve(ctx context.Context, tx *sql.Tx, source string, r Ref, preferred in
 	return id, nil
 }
 func (r Ref) NumberDifferent(other Ref) bool {
+	if normalize(r.Registry)==normalize(other.Registry) {
+		return !sameRegistrationNumber(r.Registry,r.Registration,other.Registration)
+	}
 	return normalize(r.Registration) != normalize(other.Registration)
 }
 func storeRecord(ctx context.Context, tx *sql.Tx, source string, rec Record, preferred int64) (int64, error) {

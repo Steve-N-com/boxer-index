@@ -31,10 +31,12 @@ func conflictingRegistrations(a,b Dog)bool{
 func directDogMergePlan(ctx context.Context,q querier,d Dog,source,sid string,r Record)(dogMergePlan,error){
  plan:=dogMergePlan{}
  block:=func(reason string)(dogMergePlan,error){plan.Blocked=reason;return plan,nil}
+ warn:=func(msg string){if msg!=""{if plan.Warning!=""{plan.Warning+=" "};plan.Warning+=msg}}
  if source==""||sid!=r.ID||validateRecord(r)!=nil{return block("The report does not contain a valid source profile.")}
  owners,e:=identityOwners(ctx,q,source,r.Ref);if e!=nil{return plan,e}
  if len(owners)>1{return block("The source ID and registration identify multiple existing dogs. Resolve those identities first.")}
  if reason:=identityDifference(d,r.Ref);reason!=""{return block(reason+" Review the conflicting values first.")}
+ warn(lofAliasWarning(d,r.Ref))
  if normalize(d.Name)!=normalize(r.Name)&&!owners[d.ID]{return block("The names differ and the source is not already linked to this dog.")}
  if len(owners)==0||owners[d.ID]{
   ok,e:=reviewIdentityCompatible(ctx,q,d,r.Ref);if e!=nil{return plan,e}
@@ -47,6 +49,7 @@ func directDogMergePlan(ctx context.Context,q querier,d Dog,source,sid string,r 
  if reason:=identityDifference(d,Ref{DOB:other.DOB,Sex:other.Sex});reason!=""{return block("The other indexed dog is incompatible: "+reason)}
  if reason:=identityDifference(other,r.Ref);reason!=""{return block("The source report disagrees with the other indexed dog: "+reason)}
  if conflictingRegistrations(d,other){return block("The two indexed dogs have different registration numbers in the same registry. Review the registrations first.")}
+ if plan.Warning==""{for _,reg:=range other.Registrations{warn(lofAliasWarning(d,reg));if plan.Warning!=""{break}}}
  // Preserve the selected dog's links. If a distinct donor parent is
  // explicitly represented by this report, retain that disagreement as a
  // separate parent conflict; otherwise fail rather than discard evidence.
@@ -54,7 +57,7 @@ func directDogMergePlan(ctx context.Context,q querier,d Dog,source,sid string,r 
   if p.current!=nil&&p.donor!=nil&&*p.current!=*p.donor{
    parent,e:=dogByID(ctx,q,*p.donor);if e!=nil{return plan,e}
    if p.reported==nil||normalize(parent.Name)!=normalize(p.reported.Name)||!poCompatible(parent,*p.reported){return block("The other dog has a different linked parent not represented in this source report. Review those parent links before merging.")}
-   plan.Warning="Different existing parent links will be retained on the selected dog and the source's alternative parent will be sent to Review conflicts."
+   warn("Different existing parent links will be retained on the selected dog and the source's alternative parent will be sent to Review conflicts.")
   }
  }
  sire,dam:=d.SireID,d.DamID

@@ -8,6 +8,7 @@ import (
  "errors"
  "fmt"
  "net/http"
+ "strings"
  "time"
 
  "github.com/lib/pq"
@@ -108,6 +109,10 @@ func recordValue(r Record, field string) string {
 func equivalentValue(field,a,b string) bool {
  if field=="name" || field=="colour" || field=="registration" {return normalize(a)==normalize(b)}
  return a==b
+}
+func equivalentReviewValue(field,registry,a,b string)bool{
+ if field=="registration"{return sameRegistrationNumber(registry,a,b)}
+ return equivalentValue(field,a,b)
 }
 func describeRef(r Ref) string {
  s:=r.Name
@@ -242,19 +247,21 @@ func prepareReview(ctx context.Context,q querier,c *reviewItem) error {
    }
   }
  }else if c.Field!="" {
+  var currentRegistrations []string
   if c.Field=="registration"{
    c.Current=""
-   for _,reg:=range d.Registrations{if reg.Registry==normalize(c.ref.Registry){c.Current=reg.Registration}}
+   for _,reg:=range d.Registrations{if reg.Registry==normalize(c.ref.Registry){currentRegistrations=append(currentRegistrations,reg.Registration)}}
+   if len(currentRegistrations)>0{c.Current=currentRegistrations[0]}
   }else{c.Current=fieldValue(d,c.Field)}
   c.Incoming=recordValue(c.record,c.Field)
   c.currentKey,c.incomingKey=c.Current,c.Incoming
   c.CanAccept,e=reviewAnchor(ctx,q,d.ID,c.Source,c.ref);if e!=nil{return e}
-  c.CanAccept=c.CanAccept && c.ref.ID==c.SourceID && c.Incoming!="" && c.Current!="" && !equivalentValue(c.Field,c.Current,c.Incoming) && validRef(c.ref)==nil
+  c.CanAccept=c.CanAccept && c.ref.ID==c.SourceID && c.Incoming!="" && c.Current!="" && !equivalentReviewValue(c.Field,c.ref.Registry,c.Current,c.Incoming) && validRef(c.ref)==nil
   if c.Field=="registration"{
    var linked bool
    e=q.QueryRowContext(ctx,"SELECT EXISTS(SELECT 1 FROM observations WHERE source=$1 AND source_id=$2 AND dog_id=$3)",c.Source,c.SourceID,d.ID).Scan(&linked)
    if e!=nil{return e};c.CanAccept=c.CanAccept&&linked
-   c.Current=c.ref.Registry+" "+c.Current;c.Incoming=c.ref.Registry+" "+c.Incoming
+   c.Current=c.ref.Registry+" "+strings.Join(currentRegistrations,", ");c.Incoming=c.ref.Registry+" "+c.Incoming
   }
  }
  if c.Field!=""{
@@ -264,7 +271,7 @@ func prepareReview(ctx context.Context,q querier,c *reviewItem) error {
   e=rows.Err();rows.Close();if e!=nil{return e}
   for _,o:=range found{
    value:=recordValue(o.r,c.Field)
-   agrees:=value!=""&&equivalentValue(c.Field,value,c.currentKey)
+   agrees:=value!=""&&equivalentReviewValue(c.Field,c.ref.Registry,value,c.currentKey)
    if c.Field=="registration"{agrees=agrees&&normalize(o.r.Registry)==normalize(c.ref.Registry)}
    if parent.ID!=0{p:=parentRef(o.r,c.Field);agrees=p!=nil&&(identityMatch(parent,*p)||normalize(parent.Name)==normalize(p.Name)&&compatible(parent,*p))
     if agrees{for _,reg:=range parent.Registrations{if reg.Registry==normalize(p.Registry)&&reg.NumberDifferent(*p){agrees=false}}}}
@@ -370,9 +377,9 @@ func recordValueConflicts(ctx context.Context,tx *sql.Tx,d Dog,s string,r Record
   old,next:=fieldValue(d,field),recordValue(r,field)
   reason:="conflicting "+field;if field=="dob"{reason="conflicting birth date"}
   if field=="registration"{for _,reg:=range d.Registrations{if reg.Registry==normalize(r.Registry){old=reg.Registration;break}}}
-  if old==""||next==""||equivalentValue(field,old,next){continue}
+  if old==""||next==""||equivalentReviewValue(field,r.Registry,old,next){continue}
   var reviewed bool
-  if e:=tx.QueryRowContext(ctx,"SELECT EXISTS(SELECT 1 FROM conflict_value_decisions WHERE dog_id=$1 AND field=$2 AND accepted=$3 AND rejected=$4)",d.ID,decisionField(field,r.Ref),decisionValue(field,old),decisionValue(field,next)).Scan(&reviewed);e!=nil{return e}
+  if e:=tx.QueryRowContext(ctx,"SELECT EXISTS(SELECT 1 FROM conflict_value_decisions WHERE dog_id=$1 AND field=$2 AND (accepted=$3 AND rejected=$4 OR accepted=$5 AND rejected=$6))",d.ID,decisionField(field,r.Ref),decisionValue(field,old,r.Ref),decisionValue(field,next,r.Ref),legacyDecisionValue(field,old),legacyDecisionValue(field,next)).Scan(&reviewed);e!=nil{return e}
   if reviewed{continue}
   if e:=conflict(ctx,tx,d.ID,s,r.ID,reason,r);e!=nil{return e}
  }
@@ -383,7 +390,13 @@ func decisionField(field string,r Ref)string{
  if field=="registration"{return field+":"+normalize(r.Registry)}
  return field
 }
-func decisionValue(field,value string)string{
+func decisionValue(field,value string,r Ref)string{
+ if field=="registration"&&normalize(r.Registry)=="lof"{
+  if base:=lofBase(value);base!=""{return "lof-base:"+base}
+ }
+ return legacyDecisionValue(field,value)
+}
+func legacyDecisionValue(field,value string)string{
  if field=="name"||field=="colour"||field=="registration"{return normalize(value)}
  return value
 }
@@ -413,7 +426,11 @@ func applyReview(ctx context.Context,tx *sql.Tx,c reviewItem) error{
   var occupied bool
   e=tx.QueryRowContext(ctx,"SELECT EXISTS(SELECT 1 FROM registrations WHERE registry=$1 AND number=$2 AND dog_id<>$3)",registry,number,d.ID).Scan(&occupied)
   if e!=nil{return e};if occupied{return errReviewInvalid}
-  _,e=tx.ExecContext(ctx,"UPDATE registrations SET number=$3 WHERE dog_id=$1 AND registry=$2",d.ID,registry,number)
+  // A verified change to a different registration may replace several
+  // compatible LOF aliases. Updating all rows to one number would violate
+  // the primary key. Preserve the old reports in source observations.
+  if _,e=tx.ExecContext(ctx,"DELETE FROM registrations WHERE dog_id=$1 AND registry=$2",d.ID,registry);e!=nil{return e}
+  _,e=tx.ExecContext(ctx,"INSERT INTO registrations(dog_id,registry,number) VALUES($1,$2,$3)",d.ID,registry,number)
  case "sire","dam":
   ref:=c.ref
   if ref.Sex==""{if c.Field=="sire"{ref.Sex="M"}else{ref.Sex="F"}}
@@ -504,7 +521,7 @@ func (a App) resolveReview(w http.ResponseWriter,r *http.Request){
   accepted,rejected:=c.currentKey,c.incomingKey
   if in.Choice=="incoming"{accepted,rejected=rejected,accepted}
   if accepted!=""&&rejected!=""{
-   if _,e=tx.ExecContext(ctx,"INSERT INTO conflict_value_decisions(dog_id,field,accepted,rejected) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",c.DogID,decisionField(c.Field,c.ref),decisionValue(c.Field,accepted),decisionValue(c.Field,rejected));e!=nil{a.fail(w,e);return}
+   if _,e=tx.ExecContext(ctx,"INSERT INTO conflict_value_decisions(dog_id,field,accepted,rejected) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",c.DogID,decisionField(c.Field,c.ref),decisionValue(c.Field,accepted,c.ref),decisionValue(c.Field,rejected,c.ref));e!=nil{a.fail(w,e);return}
   }
  }
  if _,e=tx.ExecContext(ctx,"UPDATE conflicts SET resolved=true,resolution=$2,resolved_at=now() WHERE id=$1",id,in.Choice);e!=nil{a.fail(w,e);return}

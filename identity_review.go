@@ -57,6 +57,7 @@ func identityCandidate(ctx context.Context,q querier,d Dog,s Sourced,index int)(
   // aliases or alternate names from a previously unlinked profile.
   ok,e:=reviewIdentityCompatible(ctx,q,d,s.Record.Ref);if e!=nil{return v,e}
   v.CanMerge=ok
+  if ok{v.MergeWarning=lofAliasWarning(d,s.Record.Ref)}
   v.CanSeparate=len(owners)==0
   if !ok{
    v.MergeBlocked=identityDifference(d,s.Record.Ref)
