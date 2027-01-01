@@ -291,3 +291,10 @@ test('data sources explains single JSON objects and automatically generated IDs'
  assert.match(html,/one JSON dog object, a JSON array, or a CSV file/);
  assert.match(html,/Missing record IDs are generated automatically/);
 });
+
+test('manual query shows all grouped indexing directions in one card',()=>{
+ const {run}=fixture(async()=>response({}),'#manual');
+ const html=run("manualCard({id:1,dog_id:8,name:'Test Boxer',source:'centrale-canine',state:'pending',direction:'down',directions:['down','up-offspring'],task_count:3,reason:'Blocked'})");
+ assert.match(html,/Offspring · Offspring ancestors · 3 combined indexing requests/);
+ assert.equal((html.match(/Open manual query/g)||[]).length,1);
+});

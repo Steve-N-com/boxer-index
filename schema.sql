@@ -146,3 +146,5 @@ CREATE TABLE IF NOT EXISTS manual_queries (
  UNIQUE(root_id,dog_id,direction,source)
 );
 CREATE INDEX IF NOT EXISTS manual_queries_pending ON manual_queries(state,updated_at,id);
+
+CREATE INDEX IF NOT EXISTS manual_queries_pending_dog_source ON manual_queries(dog_id,source,id) WHERE state='pending';

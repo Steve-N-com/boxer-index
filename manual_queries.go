@@ -31,6 +31,8 @@ type manualQuery struct {
  DogID int64 `json:"dog_id"`
  Name string `json:"name"`
  Direction string `json:"direction"`
+ Directions []string `json:"directions,omitempty"`
+ TaskCount int `json:"task_count,omitempty"`
  Source string `json:"source"`
  Reason string `json:"reason"`
  Links []string `json:"links"`
@@ -125,20 +127,28 @@ func (a App) manualList(w http.ResponseWriter,r *http.Request){
  ctx:=r.Context()
  tx,e:=a.DB.BeginTx(ctx,&sql.TxOptions{Isolation:sql.LevelRepeatableRead,ReadOnly:true});if e!=nil{a.fail(w,e);return};defer tx.Rollback()
  var total int64
- if e=tx.QueryRowContext(ctx,"SELECT count(*) FROM manual_queries WHERE state='pending'").Scan(&total);e!=nil{a.fail(w,e);return}
+ if e=tx.QueryRowContext(ctx,"SELECT count(DISTINCT (dog_id,source)) FROM manual_queries WHERE state='pending'").Scan(&total);e!=nil{a.fail(w,e);return}
  page:=newPage[manualQuery](p,total)
- rows,e:=tx.QueryContext(ctx,"SELECT "+manualCols+" FROM manual_queries m JOIN dogs d ON d.id=m.dog_id WHERE m.state='pending' ORDER BY m.updated_at,m.id LIMIT $1 OFFSET $2",page.PageSize,page.offset())
+ rows,e:=tx.QueryContext(ctx,"WITH grouped AS (SELECT dog_id,source,min(updated_at) oldest,min(id) first_id FROM manual_queries WHERE state='pending' GROUP BY dog_id,source ORDER BY oldest,first_id LIMIT $1 OFFSET $2) SELECT "+manualCols+" FROM grouped g JOIN manual_queries m ON m.dog_id=g.dog_id AND m.source=g.source JOIN dogs d ON d.id=m.dog_id WHERE m.state='pending' ORDER BY g.oldest,g.first_id,m.id",page.PageSize,page.offset())
  if e!=nil{a.fail(w,e);return}
- for rows.Next(){m,e:=scanManual(rows);if e!=nil{rows.Close();a.fail(w,e);return};page.Items=append(page.Items,m)}
+ var members []manualQuery
+ for rows.Next(){
+  m,e:=scanManual(rows);if e!=nil{rows.Close();a.fail(w,e);return}
+  if len(members)>0&&(members[0].DogID!=m.DogID||members[0].Source!=m.Source){page.Items=append(page.Items,manualGroupSummary(members));members=nil}
+  members=append(members,m)
+ }
+ if len(members)>0{page.Items=append(page.Items,manualGroupSummary(members))}
  e=rows.Err();rows.Close();if e!=nil{a.fail(w,e);return}
  if e=tx.Commit();e!=nil{a.fail(w,e);return};writePage(w,p,page)
 }
 func (a App) manualDetail(w http.ResponseWriter,r *http.Request){
  id,ok:=pathID(w,r);if !ok{return};ctx:=r.Context()
  task,e:=manualByID(ctx,a.DB,id);if e!=nil{a.fail(w,e);return}
+ members,e:=manualGroupMembers(ctx,a.DB,task);if e!=nil{a.fail(w,e);return}
+ if len(members)>0{task=manualGroupSummary(members)}
  dog,e:=dogByID(ctx,a.DB,task.DogID);if e!=nil{a.fail(w,e);return}
  ready:=false
- if task.Source==sccSource&&task.Direction=="down"{
+ if task.Source==sccSource{
   ids,err:=sourceIDs(ctx,a.DB,dog.ID);if err!=nil{a.fail(w,err);return}
   for _,link:=range task.Links{if id:=sccProfileID(link,false);id!=""&&ids[sccSource][id]{ready=true;break}}
  }
@@ -383,30 +393,20 @@ func (a App) manualSubmit(w http.ResponseWriter,r *http.Request){
  if e=lock(ctx,tx);e!=nil{a.fail(w,e);return}
  task,e:=manualByID(ctx,tx,id);if e!=nil{a.fail(w,e);return}
  if task.State!="pending"{problem(w,409,"This manual task is no longer pending.");return}
- root,e:=getRoot(ctx,tx,task.RootID);if e!=nil{a.fail(w,e);return}
- var state string
- if e=tx.QueryRowContext(ctx,"SELECT COALESCE((SELECT state FROM jobs WHERE id=$1),'obsolete')",task.JobID).Scan(&state);e!=nil{a.fail(w,e);return}
- depth:=task.Depth
- if !root.Enabled||root.Run!=task.Run||state=="cancelled"||state=="obsolete"{problem(w,409,"The indexing run changed or was cancelled. Refresh the root and wait for its current manual task, or dismiss this task.");return}
+ members,e:=manualGroupMembers(ctx,tx,task);if e!=nil{a.fail(w,e);return}
+ scopes,e:=activeManualScopes(ctx,tx,members);if e!=nil{a.fail(w,e);return}
+ if len(scopes)==0{problem(w,409,"The indexing runs changed or were cancelled. Refresh a root and wait for its current manual task, or dismiss this query.");return}
+ task=manualGroupSummary(members)
  dog,e:=dogByID(ctx,tx,task.DogID);if e!=nil{a.fail(w,e);return}
  ids,e:=sourceIDs(ctx,tx,dog.ID);if e!=nil{a.fail(w,e);return}
- up:=ancestorDirection(task.Direction)&&depthAllowed(depth,root.AncestorLimit)
- down:=task.Direction=="down"&&depthAllowed(depth,root.OffspringLimit)
- maxAncestors:=0
- if up{maxAncestors=remainingAncestorDepth(root,Job{Depth:depth})}
- // Explicitly supplied opposite-direction data is a one-off import;
- // it does not change the root configuration or enqueue that direction.
- saveUp,saveDown:=up,down
- if in.Mode=="combined"{
-  saveUp=manualPagePresent(in.Pedigree)&&(up||!ancestorDirection(task.Direction))
-  saveDown=manualPagePresent(in.Descendants)&&(down||task.Direction!="down")
-  if saveUp&&!ancestorDirection(task.Direction){maxAncestors=-1}
- }
+ saveUp,saveDown,maxAncestors:=manualGroupPlan(scopes,in)
  preview,e:=manualParse(task,dog,ids,in,saveDown,maxAncestors);if e!=nil{problem(w,400,e.Error());return}
+ // A new or changed underlying task requires a fresh preview.
+ preview.Token=fmt.Sprintf("%x",sha256.Sum256(jsonBytes([]any{preview.Token,members,scopes})))
  if in.Token==""{writeJSON(w,200,preview);return}
  if in.Token!=preview.Token{problem(w,409,"The preview changed. Preview the pasted content again before saving.");return}
  saveUp,saveDown=manualAcceptedDirections(preview,saveUp,saveDown)
- saved,review,e:=saveManualPreview(ctx,tx,task,dog,preview,saveUp,saveDown,&root)
+ saved,review,e:=saveManualPreview(ctx,tx,task,dog,preview,saveUp,saveDown,scopes)
  if e!=nil{a.fail(w,e);return}
  // Retain the verified actual page URL so the next pasted table can
  // use the same profile without asking the user to enter it again.
@@ -414,9 +414,12 @@ func (a App) manualSubmit(w http.ResponseWriter,r *http.Request){
  if location,err:=manualURL(task.Source,in.URL);err==nil{
   links=[]string{location};for _,link:=range task.Links{if link!=location{links=append(links,link)}}
  }
- finished:=in.Finish&&len(preview.SkippedSections)==0
- newState:="pending";if finished{newState="done"}
- if _,e=tx.ExecContext(ctx,"UPDATE manual_queries SET state=$2,links=$3::jsonb,updated_at=now() WHERE id=$1 AND state='pending'",id,newState,string(jsonBytes(links)));e!=nil{a.fail(w,e);return}
+ finished:=in.Finish
+ for _,member:=range members{
+  state:="pending"
+  if manualGroupCompleted(member,in,preview){state="done"}else{finished=false}
+  if _,e=tx.ExecContext(ctx,"UPDATE manual_queries SET state=$2,links=$3::jsonb,updated_at=now() WHERE id=$1 AND state='pending'",member.ID,state,string(jsonBytes(links)));e!=nil{a.fail(w,e);return}
+ }
  if e=tx.Commit();e!=nil{a.fail(w,e);return}
  logger(ctx).Info("manual query evidence saved","manual_id",id,"source",task.Source,"records",saved,"review",review,"finished",finished)
  writeJSON(w,200,map[string]any{"saved":saved,"review":review,"finished":finished,"skipped_sections":preview.SkippedSections})
@@ -427,7 +430,9 @@ func (a App) manualDismiss(w http.ResponseWriter,r *http.Request){
  ctx:=r.Context()
  tx,e:=a.DB.BeginTx(ctx,nil);if e!=nil{a.fail(w,e);return};defer tx.Rollback()
  if e=lock(ctx,tx);e!=nil{a.fail(w,e);return}
- res,e:=tx.ExecContext(ctx,"UPDATE manual_queries SET state='dismissed',updated_at=now() WHERE id=$1 AND state='pending'",id)
+ task,e:=manualByID(ctx,tx,id);if e!=nil{a.fail(w,e);return}
+ if task.State!="pending"{problem(w,409,"This manual task is no longer pending.");return}
+ res,e:=tx.ExecContext(ctx,"UPDATE manual_queries SET state='dismissed',updated_at=now() WHERE dog_id=$1 AND source=$2 AND state='pending'",task.DogID,task.Source)
  if e!=nil{a.fail(w,e);return};n,e:=res.RowsAffected();if e!=nil{a.fail(w,e);return}
  if n==0{problem(w,409,"This task is no longer pending.");return}
  if e=tx.Commit();e!=nil{a.fail(w,e);return};writeJSON(w,200,map[string]bool{"ok":true})
@@ -436,7 +441,7 @@ func (a App) manualDismiss(w http.ResponseWriter,r *http.Request){
 // Save selected evidence through the same conflict, identity and provenance
 // checks for both queued and standalone manual imports. Only a queued task
 // may schedule follow-up work.
-func saveManualPreview(ctx context.Context,tx *sql.Tx,task manualQuery,dog Dog,preview manualPreview,saveUp,saveDown bool,root *Root)(int,int,error){
+func saveManualPreview(ctx context.Context,tx *sql.Tx,task manualQuery,dog Dog,preview manualPreview,saveUp,saveDown bool,scopes []manualScope)(int,int,error){
  var e error
  saved,review:=0,0
  for _,rec:=range preview.Profiles{
@@ -458,7 +463,7 @@ func saveManualPreview(ctx context.Context,tx *sql.Tx,task manualQuery,dog Dog,p
     if parent==0{review++;continue}
     canonical[entry.Position]=parent
     if e=saveSourceLocations(ctx,tx,parent,item,role);e!=nil{return saved,review,e}
-    if root!=nil&&ancestorDirection(task.Direction){if e=enqueue(ctx,tx,*root,parent,task.Direction,task.Depth+manualAncestorDepth(entry.Position));e!=nil{return saved,review,e}}
+    if e=enqueueManualAncestor(ctx,tx,scopes,parent,manualAncestorDepth(entry.Position));e!=nil{return saved,review,e}
     saved++
    }
   }else if saveUp{
@@ -468,7 +473,7 @@ func saveManualPreview(ctx context.Context,tx *sql.Tx,task manualQuery,dog Dog,p
     if err!=nil{return saved,review,err}
     if parent==0{review++;continue}
     if e=saveSourceLocations(ctx,tx,parent,item,p.role);e!=nil{return saved,review,e}
-    if root!=nil&&ancestorDirection(task.Direction){if e=enqueue(ctx,tx,*root,parent,task.Direction,task.Depth+1);e!=nil{return saved,review,e}}
+    if e=enqueueManualAncestor(ctx,tx,scopes,parent,1);e!=nil{return saved,review,e}
    }
   }
  }
@@ -504,10 +509,7 @@ func saveManualPreview(ctx context.Context,tx *sql.Tx,task manualQuery,dog Dog,p
      if mateID==0{review++}else if e=saveSourceLocations(ctx,tx,mateID,item,mateRole);e!=nil{return saved,review,e}
     }
    }
-   if root!=nil&&task.Direction=="down"{
-    if e=enqueue(ctx,tx,*root,child,"down",task.Depth+1);e!=nil{return saved,review,e}
-    if root.OffspringAncestors{if e=enqueue(ctx,tx,*root,child,"up-offspring",0);e!=nil{return saved,review,e}}
-   }
+   if e=enqueueManualOffspring(ctx,tx,scopes,child);e!=nil{return saved,review,e}
   }
  }
  if e=invalidateAncestorSearch(ctx,tx,dog.ID);e!=nil{return saved,review,e}

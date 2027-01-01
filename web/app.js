@@ -82,8 +82,16 @@ const manualNames={'centrale-canine':'Centrale Canine / LOF Select','afboxer':'A
 function manualLink(url){
  try{const u=new URL(url);if(u.protocol!=='https:'||u.username||u.password)return '';return '<a class="link" href="'+esc(u.href)+'" target="_blank" rel="noopener noreferrer">'+esc(u.href)+'</a>'}catch{return ''}
 }
+const manualDirectionNames={up:'Ancestors',down:'Offspring',self:'Dog only','up-offspring':'Offspring ancestors'};
+function manualDirections(t){
+ return (t.directions?.length?t.directions:[t.direction]).map(d=>manualDirectionNames[d]||d).filter(Boolean).join(' · ');
+}
+function manualGroupLabel(t){
+ const directions=manualDirections(t);
+ return directions+(Number(t.task_count)>1?' · '+Number(t.task_count)+' combined indexing requests':'');
+}
 function manualCard(t){
- return '<article class="conflict"><div class="panel-title"><h3>'+dogLink(t.dog_id,t.name)+'</h3>'+pill(t.state)+'</div><p><strong>'+esc(manualNames[t.source]||t.source)+'</strong> · '+esc(({up:'Ancestors',down:'Offspring',self:'Dog only','up-offspring':'Offspring ancestors'})[t.direction])+'</p><p class="help">'+esc(t.reason)+'</p><div class="actions"><a class="primary" href="#manual/'+Number(t.id)+'">Open manual query</a><button type="button" class="secondary" data-manual-dismiss="'+Number(t.id)+'">Dismiss</button></div></article>';
+ return '<article class="conflict"><div class="panel-title"><h3>'+dogLink(t.dog_id,t.name)+'</h3>'+pill(t.state)+'</div><p><strong>'+esc(manualNames[t.source]||t.source)+'</strong> · '+esc(manualGroupLabel(t))+'</p><p class="help">'+esc(t.reason)+'</p><div class="actions"><a class="primary" href="#manual/'+Number(t.id)+'">Open manual query</a><button type="button" class="secondary" data-manual-dismiss="'+Number(t.id)+'">Dismiss</button></div></article>';
 }
 function manualDetailPage(data){
  const t=data.task,d=data.dog,standalone=!!data.standalone;
@@ -97,15 +105,15 @@ function manualDetailPage(data){
  const field=(id,label,required)=>'<div class="field"><label for="'+id+'">'+label+'</label><textarea id="'+id+'" rows="12" maxlength="2097152"'+(required?' required':'')+' placeholder="Paste here using Ctrl+V or Cmd+V"></textarea></div>';
  return pageHead(standalone?'Add manual query data':'Manual query',manualNames[t.source]||t.source,back)+
  '<div class="panel"><div class="panel-title"><h2>'+dogLink(d.id,d.name)+'</h2>'+(standalone?'':pill(t.state))+'</div><p>'+esc([reg,d.dob,d.sex==='M'?'Male':d.sex==='F'?'Female':''].filter(Boolean).join(' · ')||'No registration or birth date known')+'</p>'+
- (standalone?'<p class="help">Import only the pages you provide. This does not start or change automatic indexing.</p>':'<p class="help">'+esc(t.reason)+'</p>')+
+ (standalone?'<p class="help">Import only the pages you provide. This does not start or change automatic indexing.</p>':'<p><strong>'+esc(manualGroupLabel(t))+'</strong></p><p class="help">'+esc(t.reason)+'</p>')+
  '<div class="actions"><button type="button" class="secondary" data-copy-query="'+esc(d.name)+'">Copy name</button>'+((d.registrations||[]).filter(r=>r.registry.toLowerCase()==='lof').map(r=>'<button type="button" class="secondary" data-copy-query="'+esc(r.registration)+'">Copy LOF</button>').join(''))+'</div><ol><li>Open the registry in your own browser and find the selected dog. Only use pages you are authorised to access.</li><li>'+
  (scc?'Copy the entire Pedigree page and the Descendance page (Ctrl+A, Ctrl+C). Paste them into their separate fields below. Either field may be left blank. Copy additional descendants pages separately.':'Copy the relevant listing or exhibition catalogue, including its labels and headings.')+'</li><li>Paste the page URL and preview the extracted records. Do not copy passwords, CAPTCHA answers or private contact information.</li></ol><ul>'+linkList+'</ul></div>'+
  (t.state!=='pending'?empty('This task is no longer pending.'):'<div class="panel"><form id="manual-paste-form" class="form-section">'+sources+
  '<div class="field"><label for="manual-url">Actual page URL</label><input id="manual-url" type="url" required maxlength="1000" value="'+esc(scc&&!direct?'':first)+'" placeholder="https://…"></div>'+
  (scc?field('manual-pedigree','Pedigree page',false)+field('manual-descendants','Descendants page',false):field('manual-content','Copy and paste visible page content',true))+
- '<p class="help">Rich clipboard tables are interpreted when available. The original pasted content is not stored. Only supported pedigree facts are extracted.'+(scc&&!standalone?' Data from the other direction is imported once, without starting automatic indexing in that direction.':'')+'</p>'+
+ '<p class="help">Rich clipboard tables are interpreted when available. The original pasted content is not stored. Only supported pedigree facts are extracted.'+(scc&&!standalone?' One paste serves all matching indexing requests. Follow-up jobs retain their individual generation limits.':'')+'</p>'+
  '<label class="check"><input id="manual-permission" type="checkbox" required> I have permission to use this data and have checked that the page belongs to the correct dog.</label>'+
- '<label class="check"><input id="manual-finish" type="checkbox" '+(standalone||!scc&&t.direction!=='down'?'checked':'')+'> '+(standalone?'Return to the dog after saving (leave unchecked to paste another page)':'Complete this task after saving (leave unchecked to paste another page)')+'</label>'+
+ '<label class="check"><input id="manual-finish" type="checkbox" '+(standalone||!scc&&!(t.directions||[t.direction]).includes('down')?'checked':'')+'> '+(standalone?'Return to the dog after saving (leave unchecked to paste another page)':'Complete the supplied sections after saving (leave unchecked to paste another page)')+'</label>'+
  '<div class="actions"><button class="primary" type="submit">Preview extracted records</button>'+(standalone?'':'<button type="button" class="secondary" data-manual-dismiss="'+Number(t.id)+'">Dismiss task</button>')+'</div><div id="manual-preview"></div></form></div>');
 }
 function manualPreviewHTML(preview){
@@ -246,7 +254,7 @@ async function render(){
   }else if(page==='manual'){
    const id=Number(hash.split('/')[1]);
    if(id){manualData=await api('manual-queries/'+id);if(token!==viewToken)return;html=manualDetailPage(manualData)}
-   else{const tasks=await api('manual-queries?'+pageQuery(manualList));if(token!==viewToken)return;manualList.page=tasks.page;html=pageHead('Manual queries','Complete failed registry lookups in your own browser. Paste visible data; the application does not fetch these pages for you.')+'<div class="panel">'+(tasks.items.length?tasks.items.map(manualCard).join(''):empty('No pending manual queries.'))+pagination(tasks,'manual')+'</div>'}
+   else{const tasks=await api('manual-queries?'+pageQuery(manualList));if(token!==viewToken)return;manualList.page=tasks.page;html=pageHead('Manual queries','Complete failed registry lookups in your own browser. Requests for the same dog and registry are combined.')+'<div class="panel">'+(tasks.items.length?tasks.items.map(manualCard).join(''):empty('No pending manual queries.'))+pagination(tasks,'manual')+'</div>'}
   }else if(page==='review'){
    const rows=await api('conflicts');if(token!==viewToken)return;
    html=pageHead('Review conflicts','Compare the indexed value with the source report and choose which value to keep. Unverified identities and invalid pedigree links cannot be accepted automatically.')+'<div class="panel">'+(rows.length?rows.map(reviewCard).join(''):empty('No unresolved conflicts.'))+'</div>';
@@ -296,7 +304,7 @@ document.addEventListener('click',async ev=>{
   else if(b.dataset.refresh){b.disabled=true;await api('roots/'+b.dataset.refresh+'/refresh',{});notice('Indexing run queued.');await render()}
   else if(b.dataset.jobAction||b.dataset.bulkJobAction){await changeJob(b)}
   else if(b.dataset.copyQuery){await navigator.clipboard.writeText(b.dataset.copyQuery);notice('Copied to clipboard.')}
-  else if(b.dataset.manualDismiss){if(!window.confirm('Dismiss this manual query without saving? A later scheduled run may discover it again.'))return;b.disabled=true;await api('manual-queries/'+Number(b.dataset.manualDismiss)+'/dismiss',{});notice('Manual query dismissed.');if(location.hash.includes('/'))location.hash='#manual';else await render()}
+  else if(b.dataset.manualDismiss){if(!window.confirm('Dismiss all pending requests for this dog and registry without saving? A later scheduled run may discover them again.'))return;b.disabled=true;await api('manual-queries/'+Number(b.dataset.manualDismiss)+'/dismiss',{});notice('Manual query dismissed.');if(location.hash.includes('/'))location.hash='#manual';else await render()}
   else if(b.dataset.review){b.disabled=true;await api('conflicts/'+b.dataset.review+'/resolve',{choice:b.dataset.choice,token:b.dataset.token});notice(b.dataset.choice==='incoming'?'Source value saved.':'Indexed value retained.');await render()}
   else if(b.dataset.ack){await api('conflicts/'+b.dataset.ack+'/ack',{});notice('Conflict acknowledged; no records were merged.');await render()}
   else if(b.dataset.list&&b.dataset.page){await setListPage(b.dataset.list,Number(b.dataset.page))}
