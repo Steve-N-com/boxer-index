@@ -165,6 +165,7 @@ type manualInput struct{
  Text string `json:"text"`
  HTML string `json:"html"`
  Mode string `json:"mode"`
+ ParentSex string `json:"parent_sex,omitempty"`
  Pedigree *manualPage `json:"pedigree,omitempty"`
  Descendants *manualPage `json:"descendants,omitempty"`
  Token string `json:"token,omitempty"`
@@ -235,6 +236,40 @@ func manualSCCProfile(in manualInput,d Dog,location string)(Record,error){
  rec,e:=sccProfile(doc,id)
  if e!=nil&&in.HTML!=""{if rich,err:=html.Parse(strings.NewReader(in.HTML));err==nil{return sccProfile(rich,id)}}
  return rec,e
+}
+
+// The complete plain-text paste often loses the sex icon next to the dog
+// heading. Read only explicit accessible labels from that same named heading
+// in the rich clipboard; do not infer sex from the name, LOF number or mate.
+var errManualSexConflict=errors.New("The selected sex disagrees with the copied profile or indexed sex. Verify the dog before importing.")
+
+func manualSCCProfileSex(in manualInput,rec *Record)error{
+ sex:=rec.Sex
+ accept:=func(value string)error{
+  if value==""{return nil}
+  if sex!=""&&sex!=value{return errManualSexConflict}
+  sex=value;return nil
+ }
+ if in.HTML!=""{
+  if doc,e:=html.Parse(strings.NewReader(in.HTML));e==nil{
+   for _,heading:=range nodes(doc,func(n *html.Node)bool{return n.Data=="h1"&&normalize(nodeText(n))==normalize(rec.Name)}){
+    for _,icon:=range nodes(heading,func(n *html.Node)bool{return n.Type==html.ElementNode}){
+     for _,key:=range []string{"alt","aria-label","title"}{
+      if e:=accept(sccSex(attr(icon,key)));e!=nil{return e}
+     }
+    }
+   }
+   // Some copies place the accessible sex label outside the heading.
+   // Use a rich profile only when its identity corroborates the plain text.
+   if rich,e:=sccProfile(doc,rec.ID);e==nil&&normalize(rich.Name)==normalize(rec.Name)&&
+    (rec.DOB!=""&&rec.DOB==rich.DOB||registrationKey(rec.Ref)!=""&&registrationKey(rec.Ref)==registrationKey(rich.Ref))&&compatible(Dog{DOB:rec.DOB},rich.Ref)&&(registrationKey(rec.Ref)==""||registrationKey(rich.Ref)==""||registrationKey(rec.Ref)==registrationKey(rich.Ref)){
+    if e:=accept(rich.Sex);e!=nil{return e}
+   }
+  }
+ }
+ if e:=accept(in.ParentSex);e!=nil{return e}
+ rec.Sex=sex
+ return nil
 }
 
 // Browser table clipboard text preserves columns as tabs. For AFBoxer
@@ -312,6 +347,10 @@ func manualRows(in manualInput,parent Record)([]Sourced,error){
 
 func manualParse(task manualQuery,d Dog,ids map[string]map[string]bool,in manualInput,allowChildren bool, maxAncestors int)(manualPreview,error){
  out:=manualPreview{Profiles:[]Record{},Children:[]Record{}}
+ if in.ParentSex!=""{
+  if task.Source!=sccSource||in.ParentSex!="M"&&in.ParentSex!="F"{return out,errors.New("Select Male or Female for the selected dog.")}
+  if d.Sex!=""&&d.Sex!=in.ParentSex{return out,errManualSexConflict}
+ }
  if in.Mode=="combined"{return manualCombined(task,d,ids,in,allowChildren,maxAncestors)}
  if in.Pedigree!=nil||in.Descendants!=nil{return out,errors.New("Choose the combined mode for separate pedigree and descendants fields.")}
  if len(in.Text)+len(in.HTML)>manualMaxPaste || strings.TrimSpace(in.Text)==""&&strings.TrimSpace(in.HTML)==""{return out,errors.New("Paste visible page content (maximum 2 MB).")}
@@ -321,6 +360,7 @@ func manualParse(task manualQuery,d Dog,ids map[string]map[string]bool,in manual
   switch in.Mode{
   case "profile":
    rec,e:=manualSCCProfile(in,d,location);if e!=nil{return out,e}
+   if e=manualSCCProfileSex(in,&rec);e!=nil{return out,e}
    chart,warning,err:=manualSCCChart(in.Text,&rec);if err!=nil{return out,err}
    if warning!=""{out.Warnings=append(out.Warnings,warning)}
    for _,entry:=range chart{if maxAncestors<0||manualAncestorDepth(entry.Position)<=maxAncestors{out.Ancestors=append(out.Ancestors,entry)}}
@@ -337,9 +377,11 @@ func manualParse(task manualQuery,d Dog,ids map[string]map[string]bool,in manual
    if !verified&&!fullPage{return out,errors.New("Paste and save the selected dog's profile first to verify this URL, or paste the full Descendance page including the profile and named puppies.")}
 
    parent:=Record{Ref:Ref{ID:id,Name:d.Name,Sex:d.Sex,DOB:d.DOB},URL:location}
+   if parent.Sex==""{parent.Sex=in.ParentSex}
    for _,reg:=range d.Registrations{if normalize(reg.Registry)=="lof"{parent.Registry,parent.Registration=reg.Registry,reg.Registration;break}}
    if fullPage {
     rec,err:=manualSCCProfile(in,d,location);if err!=nil{return out,err}
+    if err=manualSCCProfileSex(in,&rec);err!=nil{return out,err}
     candidates,_:=exactCandidates(d,[]Sourced{{Source:sccSource,Record:rec}},ids)
     if !poCompatible(d,rec.Ref)||len(candidates)!=1||!verified&&rec.DOB==""&&registrationKey(rec.Ref)==""{return out,errors.New("The copied descendants page does not match the selected dog's known identity.")}
     if rec.Sex==""{rec.Sex=d.Sex}
@@ -381,7 +423,7 @@ func manualParse(task manualQuery,d Dog,ids map[string]map[string]bool,in manual
  sort.Slice(out.Children,func(i,j int)bool{return string(jsonBytes(out.Children[i]))<string(jsonBytes(out.Children[j]))})
  if len(out.Profiles)+len(out.Children)==0{return out,errors.New("No identifiable records for this dog found in the copied page. Check the URL and paste the relevant profile or table; dismiss the task if the dog is absent.")}
  if len(out.Profiles)+len(out.Children)>1000{return out,errors.New("Too many matching records; paste one page at a time.")}
- out.Token=fmt.Sprintf("%x",sha256.Sum256(jsonBytes([]any{task.ID,task.JobID,task.Source,task.Direction,d,out,in.Mode,allowChildren,maxAncestors,in.Finish})))
+ out.Token=fmt.Sprintf("%x",sha256.Sum256(jsonBytes([]any{task.ID,task.JobID,task.Source,task.Direction,d,out,in.Mode,in.ParentSex,allowChildren,maxAncestors,in.Finish})))
  return out,nil
 }
 

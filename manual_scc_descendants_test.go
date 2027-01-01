@@ -97,3 +97,68 @@ func TestManualSCCDescendantCardsSave(t *testing.T){
   if e:=db.QueryRow("SELECT count(DISTINCT dog_id) FROM source_locations WHERE location=$1",fullSCCActualURL).Scan(&n);e!=nil||n!=60{t.Fatalf("dog source URLs %d %v",n,e)}
  }
 }
+
+// The URL is a synthetic profile ID; the clipboard fixture is the reported
+// seven-puppy page with unrelated personal details and chips removed.
+const teslaFixtureURL = "https://www.centrale-canine.fr/lofselect/chien/tesla-du-chene-feuillu-1234567"
+
+func teslaDescendantsFixture(t *testing.T) string{
+ t.Helper()
+ b,e:=os.ReadFile("testdata/centrale-canine-tesla-descendants.txt");if e!=nil{t.Fatal(e)}
+ return string(b)
+}
+
+func TestManualTeslaDescendantsMissingSex(t *testing.T){
+ text:=teslaDescendantsFixture(t)
+ task:=manualQuery{Source:sccSource,Direction:"manual"}
+ dog:=Dog{Name:"Tesla du Chene Feuillu",DOB:"2022-02-08",Registrations:[]Ref{{Registry:"LOF",Registration:"160666/27541"}}}
+ in:=manualInput{URL:teslaFixtureURL,Mode:"combined",Descendants:&manualPage{Text:text}}
+ if _,e:=manualParse(task,dog,nil,in,true,-1);e==nil||!strings.Contains(e.Error(),"Select Male (sire) or Female (dam)"){t.Fatalf("missing sex: %v",e)}
+ in.ParentSex="F"
+ check:=func(p manualPreview,e error){
+  t.Helper()
+  if e!=nil||len(p.Children)!=7||len(p.Profiles)!=1||p.Profiles[0].Sex!="F"||len(p.Warnings)!=0{t.Fatalf("Tesla preview: %+v %v",p,e)}
+  ids:=map[string]bool{}
+  for _,r:=range p.Children{
+   if r.DOB!="2024-12-12"||r.Dam==nil||r.Dam.Name!=dog.Name||r.Dam.Sex!="F"||r.Sire==nil||r.Sire.Name!="THOR DE LA POP D'ELO"||r.Sire.Sex!="M"||r.Sex!=""{t.Fatalf("puppy %+v",r)}
+   if ids[r.ID]{t.Fatal("duplicate puppy")};ids[r.ID]=true
+   if r.Name=="Vespa du Chene Feuillu"&&r.Registration!="165565/28132"{t.Fatalf("registration %+v",r)}
+  }
+  if strings.Contains(string(jsonBytes(p)),"[redacted]"){t.Fatal("retained unrelated private data")}
+ }
+ check(manualParse(task,dog,nil,in,true,-1))
+ in.ParentSex=""
+ in.Descendants.HTML=`<h1>Tesla du Chene Feuillu <img alt="Femelle"></h1><h1>Unrelated dog <img alt="Mâle"></h1>`
+ check(manualParse(task,dog,nil,in,true,-1))
+ in.ParentSex="M"
+ if _,e:=manualParse(task,dog,nil,in,true,-1);e==nil||!strings.Contains(e.Error(),"sex disagrees"){t.Fatalf("contradictory copied sex: %v",e)}
+ in.ParentSex="F";in.Descendants.HTML="";dog.Sex="M"
+ if _,e:=manualParse(task,dog,nil,in,true,-1);e==nil{t.Fatal("contradictory indexed sex accepted")}
+}
+
+func TestManualTeslaDescendantsSave(t *testing.T){
+ db:=testDB(t)
+ if _,e:=db.Exec(`INSERT INTO dogs(id,name,norm,dob,sex) VALUES(1,'Tesla du Chene Feuillu','tesladuchenefeuillu','2022-02-08','');
+ INSERT INTO registrations(registry,number,dog_id) VALUES('lof','16066627541',1);
+ SELECT setval('dogs_id_seq',1);`);e!=nil{t.Fatal(e)}
+ a:=App{DB:db}
+ in:=manualInput{URL:teslaFixtureURL,Mode:"combined",ParentSex:"F",Descendants:&manualPage{Text:teslaDescendantsFixture(t)}}
+ post:=func()[]byte{
+  t.Helper()
+  r:=httptest.NewRequest("POST","/api/dogs/1/manual?source=centrale-canine",strings.NewReader(string(jsonBytes(in))))
+  r.SetPathValue("id","1");w:=httptest.NewRecorder();a.manualDogSubmit(w,r)
+  if w.Code!=200{t.Fatalf("HTTP %d: %s",w.Code,w.Body.String())}
+  return w.Body.Bytes()
+ }
+ for i:=0;i<2;i++{
+  in.Token=""
+  var p manualPreview
+  if e:=json.Unmarshal(post(),&p);e!=nil||len(p.Children)!=7{t.Fatalf("preview %+v %v",p,e)}
+  in.Token=p.Token;post()
+  var count int
+  if e:=db.QueryRow("SELECT count(*) FROM dogs").Scan(&count);e!=nil||count!=9{t.Fatalf("dogs %d %v",count,e)}
+  if e:=db.QueryRow("SELECT count(*) FROM dogs c JOIN dogs s ON c.sire_id=s.id WHERE c.dam_id=1 AND c.dob='2024-12-12' AND s.name='THOR DE LA POP D''ELO'").Scan(&count);e!=nil||count!=7{t.Fatalf("puppies with both parents %d %v",count,e)}
+  var sex string
+  if e:=db.QueryRow("SELECT sex FROM dogs WHERE id=1").Scan(&sex);e!=nil||sex!="F"{t.Fatalf("selected dog sex %q %v",sex,e)}
+ }
+}

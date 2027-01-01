@@ -298,3 +298,30 @@ test('manual query shows all grouped indexing directions in one card',()=>{
  assert.match(html,/Offspring · Offspring ancestors · 3 combined indexing requests/);
  assert.equal((html.match(/Open manual query/g)||[]).length,1);
 });
+
+test('manual descendant imports can confirm the selected dog sex when unknown',async()=>{
+ const requests=[];
+ const {run,elements}=fixture(async(url,options)=>{
+  requests.push(JSON.parse(options.body));
+  return response({profiles:[],children:[],token:'sex-confirmed'});
+ },'#manual-dog/8');
+ const html=run("manualDetailPage({standalone:true,task:{source:'centrale-canine',state:'pending',links:[]},dog:{id:8,name:'Test Boxer',sex:'',registrations:[]}})");
+ assert.match(html,/id="manual-parent-sex"/);
+ assert.match(html,/Female \(dam\)/);
+ const known=run("manualDetailPage({standalone:true,task:{source:'centrale-canine',state:'pending',links:[]},dog:{id:8,name:'Test Boxer',sex:'F',registrations:[]}})");
+ assert.doesNotMatch(known,/id="manual-parent-sex"/);
+ const area=value=>({value,addEventListener(){}});
+ const form={addEventListener(){},querySelector(){return {disabled:false}},reportValidity(){return true}};
+ elements.set('#manual-paste-form',form);
+ elements.set('#manual-preview',{innerHTML:''});
+ elements.set('#manual-pedigree',area(''));
+ elements.set('#manual-descendants',area('descendants page'));
+ elements.set('#manual-url',area('https://www.centrale-canine.fr/lofselect/chien/test-boxer-8'));
+ elements.set('#manual-parent-sex',area('F'));
+ elements.set('#manual-finish',{checked:false});
+ elements.set('#manual-confirm',{});
+ run("mountManual({standalone:true,dog:{id:8},task:{source:'centrale-canine'}})");
+ await form.onsubmit({preventDefault(){}});
+ assert.equal(requests[0].parent_sex,'F');
+ assert.equal(requests[0].descendants.text,'descendants page');
+});

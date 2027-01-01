@@ -110,6 +110,7 @@ function manualDetailPage(data){
  (scc?'Copy the entire Pedigree page and the Descendance page (Ctrl+A, Ctrl+C). Paste them into their separate fields below. Either field may be left blank. Copy additional descendants pages separately.':'Copy the relevant listing or exhibition catalogue, including its labels and headings.')+'</li><li>Paste the page URL and preview the extracted records. Do not copy passwords, CAPTCHA answers or private contact information.</li></ol><ul>'+linkList+'</ul></div>'+
  (t.state!=='pending'?empty('This task is no longer pending.'):'<div class="panel"><form id="manual-paste-form" class="form-section">'+sources+
  '<div class="field"><label for="manual-url">Actual page URL</label><input id="manual-url" type="url" required maxlength="1000" value="'+esc(scc&&!direct?'':first)+'" placeholder="https://…"></div>'+
+ (scc&&d.sex!=='M'&&d.sex!=='F'?'<div class="field"><label for="manual-parent-sex">Selected dog’s sex</label><select id="manual-parent-sex"><option value="">Automatic (use verified profile)</option><option value="M">Male (sire)</option><option value="F">Female (dam)</option></select><p class="help">If the copied page omits the sex icon, select the verified sex to attach offspring to the correct parent.</p></div>':'')+
  (scc?field('manual-pedigree','Pedigree page',false)+field('manual-descendants','Descendants page',false):field('manual-content','Copy and paste visible page content',true))+
  '<p class="help">Rich clipboard tables are interpreted when available. The original pasted content is not stored. Only supported pedigree facts are extracted.'+(scc&&!standalone?' One paste serves all matching indexing requests. Follow-up jobs retain their individual generation limits.':'')+'</p>'+
  '<label class="check"><input id="manual-permission" type="checkbox" required> I have permission to use this data and have checked that the page belongs to the correct dog.</label>'+
@@ -154,6 +155,7 @@ function mountManual(data){
   try{
    const input={url:$('#manual-url').value.trim(),mode:scc?'combined':'listing',finish:$('#manual-finish').checked};
    if(scc){
+    const sex=$('#manual-parent-sex')?.value;if(sex)input.parent_sex=sex;
     const pedigree=readField('manual-pedigree'),descendants=readField('manual-descendants');
     if(pedigree.text.trim()||pedigree.html.trim())input.pedigree=pedigree;
     if(descendants.text.trim()||descendants.html.trim())input.descendants=descendants;
