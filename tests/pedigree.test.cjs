@@ -79,35 +79,29 @@ test('default highlight includes only direct parents and children',()=>{
 test('ancestor path highlight includes every lineage, excluding side branches',()=>{
   const graph=layout(fixture);
   assertHighlight(graph,4,true,[1,2,3,4,5],['4>2','4>5','2>1','2>3','5>3','3>1']);
-  // A direct parent also has longer routes via its own shared relatives.
-  assertHighlight(graph,3,true,[1,2,3,4,5],['4>2','4>5','2>1','2>3','5>3','3>1']);
+  // A direct parent can also be an ancestor via a longer directed route.
+  assertHighlight(graph,2,true,[1,2,3],['2>1','2>3','3>1']);
+  assertHighlight(graph,3,true,[1,3],['3>1']);
 });
 test('descendant path highlight includes every lineage, excluding side branches',()=>{
   const graph=layout(fixture);
   assertHighlight(graph,9,true,[1,7,8,9],['1>7','1>8','7>9','8>9']);
-  assertHighlight(graph,7,true,[1,7,8,9],['1>7','1>8','7>9','8>9']);
+  assertHighlight(graph,7,true,[1,7],['1>7']);
 });
-test('all paths can go up and down across the selected generation',()=>{
+test('routes must not reverse direction or bypass the selected dog',()=>{
   const graph=layout({...fixture,edges:[...fixture.edges,{parent_id:2,child_id:7,role:'sire'}]});
-  const nodes=[1,2,3,4,5,7,8,9];
-  const edges=['4>2','4>5','2>1','2>3','5>3','3>1','1>7','1>8','7>9','8>9','2>7'];
-  assertHighlight(graph,4,true,nodes,edges);
-  assertHighlight(graph,9,true,nodes,edges);
+  assertHighlight(graph,4,true,[1,2,3,4,5],['4>2','4>5','2>1','2>3','5>3','3>1']);
+  assertHighlight(graph,9,true,[1,7,8,9],['1>7','1>8','7>9','8>9']);
+  assertHighlight(graph,3,true,[1,3],['3>1']);
+  assertHighlight(graph,7,true,[1,7],['1>7']);
 });
-test('a cycle dangling from an articulation dog is not on any simple connecting path',()=>{
-  // The triangle 7-11-12 hangs from dog 7. Visiting it on a route
-  // from 7 to the root would require visiting dog 7 twice.
-  const graph=layout({...fixture,nodes:[...fixture.nodes,
-    {id:11,name:'Other descendant',offspring_depth:2},
-    {id:12,name:'Shared later descendant',offspring_depth:2}],
-    edges:[...fixture.edges,{parent_id:7,child_id:11,role:'sire'},
-      {parent_id:7,child_id:12,role:'sire'},{parent_id:11,child_id:12,role:'dam'}]});
-  assertHighlight(graph,7,true,[1,7,8,9],['1>7','1>8','7>9','8>9']);
-  assertHighlight(graph,11,true,[1,7,8,9,11,12],['1>7','1>8','7>9','8>9','7>11','7>12','11>12']);
+test('descendant with a direct link and a longer lineage highlights both',()=>{
+  const graph=layout({...fixture,edges:[...fixture.edges,{parent_id:1,child_id:9,role:'sire'}]});
+  assertHighlight(graph,9,true,[1,7,8,9],['1>9','1>7','1>8','7>9','8>9']);
 });
-test('path component algorithm matches exhaustive simple paths on small DAGs',()=>{
+test('directed traversal matches exhaustive path searches on small DAGs',()=>{
   // All 1024 DAGs on five ordered vertices, including disconnected
-  // graphs, multiple cycles, articulation points and bridges.
+  // dogs and relatives connected only by a change in direction.
   const ids=[1,2,3,4,5],possible=[];
   for(const a of ids)for(const b of ids)if(a<b)possible.push({parent_id:a,child_id:b,role:'sire'});
   for(let mask=0;mask<2**possible.length;mask++){
@@ -115,18 +109,18 @@ test('path component algorithm matches exhaustive simple paths on small DAGs',()
     const graph={root:{id:3},nodes:new Map(ids.map(id=>[id,{id}])),paths};
     for(const id of ids){
       const expectedNodes=new Set([id]),expectedEdges=new Set();
-      function walk(at,seen,connecting){
-        if(at===3){
+      function walk(at,target,seen,connecting){
+        if(at===target){
           for(const node of seen)expectedNodes.add(node);
           for(const edge of connecting)expectedEdges.add(edge);
           return;
         }
         for(const e of paths){
-          const next=e.parent_id===at?e.child_id:e.child_id===at?e.parent_id:null;
-          if(next!==null&&!seen.has(next))walk(next,new Set([...seen,next]),[...connecting,e]);
+          if(e.parent_id===at)walk(e.child_id,target,[...seen,e.child_id],[...connecting,e]);
         }
       }
-      walk(id,new Set([id]),[]);
+      walk(id,3,[id],[]);
+      if(id!==3)walk(3,id,[3],[]);
       assertHighlight(graph,id,true,[...expectedNodes].sort((a,b)=>a-b),
         [...expectedEdges].map(e=>e.parent_id+'>'+e.child_id));
     }

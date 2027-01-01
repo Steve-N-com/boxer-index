@@ -422,10 +422,11 @@ Escape to restore the normal view; leaving the visualization also restores
 the normal layout.
 Hover/focus a card to highlight direct connections by default. Enable
 **Highlight all paths to selected dog** in the graph toolbar to highlight all
-displayed dogs and edges on every connecting route between the hovered dog
-and the selected dog, including longer routes through shared ancestors or
-descendants. A route may traverse parent links in either direction but must
-not visit the same dog twice. Unrelated branches are dimmed; hovering the
+displayed dogs and edges on every directed lineage between the hovered dog
+and the selected dog, including longer alternatives to direct or shorter
+paths. Every highlighted dog lies on an unbroken ancestor-to-descendant
+chain between those endpoints. Paths never change direction; collateral
+branches and routes bypassing either endpoint are excluded. Hovering the
 selected dog itself highlights only that dog. The option remains available in full-screen mode and is retained
 when re-centering or updating the graph during the current page session.
 Click the dog name for details or its center icon to make it the selected

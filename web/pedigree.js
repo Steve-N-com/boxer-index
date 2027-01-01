@@ -84,58 +84,27 @@ const pedigree=(()=>{
   return e.multiGeneration?[8/zoom,5/zoom]:[];
  }
 
- // Treat pedigree links as undirected for highlighting: a connecting
- // route may go up through a common ancestor or down through a shared
- // descendant. Find the biconnected components (single bridges included).
- // Their vertex/component incidence graph is a forest. Exactly the
- // components on the route between two dogs can contribute edges to a
- // simple path between them; hanging branches and cycles cannot.
- const pathForests=new WeakMap();
- function pathForest(graph){
-  if(pathForests.has(graph))return pathForests.get(graph);
-  const links=new Map(),forest=new Map();
-  for(const id of graph.nodes.keys()){links.set(id,[]);forest.set(id,[])}
+ // Index the selected dog's directed ancestry and descendants once per
+ // rendered graph. Never reverse direction within a highlighted route.
+ const pathIndexes=new WeakMap();
+ function pathIndex(graph){
+  if(pathIndexes.has(graph))return pathIndexes.get(graph);
+  const children=new Map(),parents=new Map();
+  for(const id of graph.nodes.keys()){children.set(id,[]);parents.set(id,[])}
   for(const e of graph.paths){
-   links.get(e.parent_id).push([e.child_id,e]);
-   links.get(e.child_id).push([e.parent_id,e]);
+   children.get(e.parent_id).push([e.child_id,e]);
+   parents.get(e.child_id).push([e.parent_id,e]);
   }
-  const discovered=new Map(),low=new Map(),stack=[];
-  let time=0;
-  function component(last){
-   const edges=[],members=new Set();
-   let e;
-   do {
-    e=stack.pop();edges.push(e);members.add(e.parent_id);members.add(e.child_id);
-   }while(e!==last);
-   const block={edges,members};
-   forest.set(block,[...members]);
-   for(const id of members)forest.get(id).push(block);
-  }
-  function visit(id,parentEdge){
-   discovered.set(id,++time);low.set(id,time);
-   for(const [next,e] of links.get(id)){
-    if(e===parentEdge)continue;
-    if(!discovered.has(next)){
-     stack.push(e);visit(next,e);
-     low.set(id,Math.min(low.get(id),low.get(next)));
-     if(low.get(next)>=discovered.get(id))component(e);
-    }else if(discovered.get(next)<discovered.get(id)){
-     stack.push(e);low.set(id,Math.min(low.get(id),discovered.get(next)));
-    }
+  function reachable(links){
+   const root=graph.root.id,seen=new Set([root]),queue=[root];
+   for(let i=0;i<queue.length;i++)for(const [next] of links.get(queue[i])){
+    if(!seen.has(next)){seen.add(next);queue.push(next)}
    }
+   return seen;
   }
-  // The graph is immutable for one render; index only the component
-  // containing the selected dog and cache its rooted incidence tree.
-  const root=graph.root.id;
-  visit(root,null);
-  const previous=new Map([[root,null]]),queue=[root];
-  for(let i=0;i<queue.length;i++){
-   for(const next of forest.get(queue[i])){
-    if(!previous.has(next)){previous.set(next,queue[i]);queue.push(next)}
-   }
-  }
-  pathForests.set(graph,previous);
-  return previous;
+  const index={children,parents,ancestors:reachable(parents),descendants:reachable(children)};
+  pathIndexes.set(graph,index);
+  return index;
  }
 
  function highlightGraph(graph,id,pathMode=false){
@@ -148,17 +117,27 @@ const pedigree=(()=>{
    }
    return {nodes,edges};
   }
-  if(id===graph.root.id)return {nodes,edges};
-  const previous=pathForest(graph);
-  if(!previous.has(id))return {nodes,edges};
-  // Walk the unique component-tree route and include all edges in its
-  // blocks. This is the union of ALL simple paths, not just shortest
-  // paths, in linear time rather than enumerating paths exponentially.
-  for(let dog=id;dog!==graph.root.id;){
-   const block=previous.get(dog);
-   for(const e of block.edges)edges.add(e);
-   for(const member of block.members)nodes.add(member);
-   dog=previous.get(block);
+  const root=graph.root.id;
+  if(id===root)return {nodes,edges};
+  const {children,parents,ancestors,descendants}=pathIndex(graph);
+  // For a hovered ancestor, follow children that are also ancestors of
+  // the root. For a hovered descendant, follow parents that are also
+  // descendants of the root. Every visited edge lies on a complete
+  // directed lineage between the two endpoints, regardless of length.
+  const allowed=ancestors.has(id)?ancestors:descendants.has(id)?descendants:null;
+  if(!allowed)return {nodes,edges};
+  const links=allowed===ancestors?children:parents;
+  const queue=[id];
+  for(let i=0;i<queue.length;i++){
+   const current=queue[i];
+   if(current===root)continue;
+   for(const [next,e] of links.get(current)){
+    if(!allowed.has(next))continue;
+    // Keep ALL qualifying edges, even when their destination dog has
+    // already been visited by a shorter or different lineage.
+    edges.add(e);
+    if(!nodes.has(next)){nodes.add(next);queue.push(next)}
+   }
   }
   return {nodes,edges};
  }
@@ -341,7 +320,7 @@ const pedigree=(()=>{
   });
   viewport.addEventListener('pointermove',ev=>{if(drag){viewport.scrollLeft=drag.left+drag.x-ev.clientX;viewport.scrollTop=drag.top+drag.y-ev.clientY}});
   for(const event of ['pointerup','pointercancel','lostpointercapture'])viewport.addEventListener(event,()=>{drag=null;viewport.classList.remove('dragging')});
-  container.replaceChildren(controls,frame,makeEl('p','help','Scroll or drag the background to pan. Select a dog name for details; use ◎ to center the graph on that dog. Hover or focus a dog to highlight its direct connections, or enable path highlighting to trace every connecting route, even through shared ancestors or descendants. Use the bottom-right button to expand or restore the visualization.'));
+  container.replaceChildren(controls,frame,makeEl('p','help','Scroll or drag the background to pan. Select a dog name for details; use ◎ to center the graph on that dog. Hover or focus a dog to highlight its direct connections, or enable path highlighting to trace every ancestor-to-descendant lineage connecting it to the selected dog. Use the bottom-right button to expand or restore the visualization.'));
   const observer=new ResizeObserver(schedule);observer.observe(viewport);
   const initial=Math.min(1,(viewport.clientWidth-12)/graph.width,(viewport.clientHeight-12)/graph.height);
   if(initial>=.65)fit();else setZoom(.85,{x:root.x+CARD_W/2,y:root.y+CARD_H/2});
