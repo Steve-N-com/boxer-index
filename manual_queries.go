@@ -145,11 +145,18 @@ func (a App) manualDetail(w http.ResponseWriter,r *http.Request){
  writeJSON(w,200,map[string]any{"task":task,"dog":dog,"ready_for_offspring":ready})
 }
 
+type manualPage struct{
+ Text string `json:"text"`
+ HTML string `json:"html"`
+}
+
 type manualInput struct{
  URL string `json:"url"`
  Text string `json:"text"`
  HTML string `json:"html"`
  Mode string `json:"mode"`
+ Pedigree *manualPage `json:"pedigree,omitempty"`
+ Descendants *manualPage `json:"descendants,omitempty"`
  Token string `json:"token,omitempty"`
  Finish bool `json:"finish"`
 }
@@ -294,6 +301,8 @@ func manualRows(in manualInput,parent Record)([]Sourced,error){
 
 func manualParse(task manualQuery,d Dog,ids map[string]map[string]bool,in manualInput,allowChildren bool, maxAncestors int)(manualPreview,error){
  out:=manualPreview{Profiles:[]Record{},Children:[]Record{}}
+ if in.Mode=="combined"{return manualCombined(task,d,ids,in,allowChildren,maxAncestors)}
+ if in.Pedigree!=nil||in.Descendants!=nil{return out,errors.New("Choose the combined mode for separate pedigree and descendants fields.")}
  if len(in.Text)+len(in.HTML)>manualMaxPaste || strings.TrimSpace(in.Text)==""&&strings.TrimSpace(in.HTML)==""{return out,errors.New("Paste visible page content (maximum 2 MB).")}
  location,e:=manualURL(task.Source,in.URL);if e!=nil{return out,e}
  var profiles []Sourced;children:=map[string][]Sourced{}
@@ -361,7 +370,7 @@ func manualParse(task manualQuery,d Dog,ids map[string]map[string]bool,in manual
  sort.Slice(out.Children,func(i,j int)bool{return string(jsonBytes(out.Children[i]))<string(jsonBytes(out.Children[j]))})
  if len(out.Profiles)+len(out.Children)==0{return out,errors.New("No identifiable records for this dog found in the copied page. Check the URL and paste the relevant profile or table; dismiss the task if the dog is absent.")}
  if len(out.Profiles)+len(out.Children)>1000{return out,errors.New("Too many matching records; paste one page at a time.")}
- out.Token=fmt.Sprintf("%x",sha256.Sum256(jsonBytes([]any{task.ID,task.JobID,d,out,in.Finish})))
+ out.Token=fmt.Sprintf("%x",sha256.Sum256(jsonBytes([]any{task.ID,task.JobID,task.Source,task.Direction,d,out,in.Mode,allowChildren,maxAncestors,in.Finish})))
  return out,nil
 }
 
@@ -384,80 +393,19 @@ func (a App) manualSubmit(w http.ResponseWriter,r *http.Request){
  down:=task.Direction=="down"&&depthAllowed(depth,root.OffspringLimit)
  maxAncestors:=0
  if up{maxAncestors=remainingAncestorDepth(root,Job{Depth:depth})}
- preview,e:=manualParse(task,dog,ids,in,down,maxAncestors);if e!=nil{problem(w,400,e.Error());return}
+ // Explicitly supplied opposite-direction data is a one-off import;
+ // it does not change the root configuration or enqueue that direction.
+ saveUp,saveDown:=up,down
+ if in.Mode=="combined"{
+  saveUp=manualPagePresent(in.Pedigree)&&(up||!ancestorDirection(task.Direction))
+  saveDown=manualPagePresent(in.Descendants)&&(down||task.Direction!="down")
+  if saveUp&&!ancestorDirection(task.Direction){maxAncestors=-1}
+ }
+ preview,e:=manualParse(task,dog,ids,in,saveDown,maxAncestors);if e!=nil{problem(w,400,e.Error());return}
  if in.Token==""{writeJSON(w,200,preview);return}
  if in.Token!=preview.Token{problem(w,409,"The preview changed. Preview the pasted content again before saving.");return}
- saved,review:=0,0
- for _,rec:=range preview.Profiles{
-  _,e=storeRecord(ctx,tx,task.Source,rec,dog.ID)
-  if errors.Is(e,errConflict){
-   if e=conflict(ctx,tx,dog.ID,task.Source,rec.ID,"conflicting manual dog identity",rec);e!=nil{a.fail(w,e);return}
-   review++;continue
-  }
-  if e!=nil{a.fail(w,e);return}
-  saved++
-  item:=Sourced{Source:task.Source,Record:rec}
-  if e=saveSourceLocations(ctx,tx,dog.ID,item,"record");e!=nil{a.fail(w,e);return}
-  if up&&len(preview.Ancestors)>0{
-   canonical:=map[int]int64{1:dog.ID}
-   for _,entry:=range preview.Ancestors{
-    child:=canonical[entry.Position/2];if child==0{continue}
-    role:="sire";if entry.Position%2==1{role="dam"}
-    parent,err:=addParent(ctx,tx,child,&entry.Ref,role,task.Source,rec.ID);if err!=nil{a.fail(w,err);return}
-    if parent==0{review++;continue}
-    canonical[entry.Position]=parent
-    if e=saveSourceLocations(ctx,tx,parent,item,role);e!=nil{a.fail(w,e);return}
-    if e=enqueue(ctx,tx,root,parent,task.Direction,depth+manualAncestorDepth(entry.Position));e!=nil{a.fail(w,e);return}
-    saved++
-   }
-  }else if up{
-   for _,p:=range []struct{ref *Ref;role string}{{rec.Sire,"sire"},{rec.Dam,"dam"}}{
-    if p.ref==nil{continue}
-    parent,err:=addParent(ctx,tx,dog.ID,p.ref,p.role,task.Source,rec.ID)
-    if err!=nil{a.fail(w,err);return}
-    if parent==0{review++;continue}
-    if e=saveSourceLocations(ctx,tx,parent,item,p.role);e!=nil{a.fail(w,e);return}
-    if e=enqueue(ctx,tx,root,parent,task.Direction,depth+1);e!=nil{a.fail(w,e);return}
-   }
-  }
- }
- dog,e=dogByID(ctx,tx,dog.ID);if e!=nil{a.fail(w,e);return}
- ids,e=sourceIDs(ctx,tx,dog.ID);if e!=nil{a.fail(w,e);return}
- if down{
-  for _,rec:=range preview.Children{
-   role:=""
-   if rec.Sire!=nil&&matches(dog,*rec.Sire,task.Source,ids){role="sire"}
-   if rec.Dam!=nil&&matches(dog,*rec.Dam,task.Source,ids){if role==""{role="dam"}else{role=""}}
-   if role==""{
-    if e=conflict(ctx,tx,dog.ID,task.Source,rec.ID,"unverified offspring relationship",rec);e!=nil{a.fail(w,e);return}
-    review++;continue
-   }
-   child,err:=storeRecord(ctx,tx,task.Source,rec,0)
-   if errors.Is(err,errConflict){
-    if e=conflict(ctx,tx,dog.ID,task.Source,rec.ID,"conflicting offspring identity",rec);e!=nil{a.fail(w,e);return}
-    review++;continue
-   }
-   if err!=nil{a.fail(w,err);return}
-   item:=Sourced{Source:task.Source,Record:rec}
-   if e=saveSourceLocations(ctx,tx,child,item,"record");e!=nil{a.fail(w,e);return}
-   e=setParent(ctx,tx,child,dog.ID,role,task.Source,rec.ID,rec)
-   if errors.Is(e,errConflict){review++;continue}
-   if e!=nil{a.fail(w,e);return}
-   saved++
-   if e=saveSourceLocations(ctx,tx,dog.ID,item,role);e!=nil{a.fail(w,e);return}
-   if task.Source==sccSource{
-    mate,mateRole:=rec.Dam,"dam";if role=="dam"{mate,mateRole=rec.Sire,"sire"}
-    if mate!=nil&&strings.HasPrefix(mate.ID,sccLitterPartnerPrefix){
-     mateID,err:=addParent(ctx,tx,child,mate,mateRole,task.Source,rec.ID)
-     if err!=nil{a.fail(w,err);return}
-     if mateID==0{review++}else if e=saveSourceLocations(ctx,tx,mateID,item,mateRole);e!=nil{a.fail(w,e);return}
-    }
-   }
-   if e=enqueue(ctx,tx,root,child,"down",depth+1);e!=nil{a.fail(w,e);return}
-   if root.OffspringAncestors{if e=enqueue(ctx,tx,root,child,"up-offspring",0);e!=nil{a.fail(w,e);return}}
-  }
- }
- if e=invalidateAncestorSearch(ctx,tx,dog.ID);e!=nil{a.fail(w,e);return}
+ saved,review,e:=saveManualPreview(ctx,tx,task,dog,preview,saveUp,saveDown,&root)
+ if e!=nil{a.fail(w,e);return}
  // Retain the verified actual page URL so the next pasted table can
  // use the same profile without asking the user to enter it again.
  links:=task.Links
@@ -480,4 +428,85 @@ func (a App) manualDismiss(w http.ResponseWriter,r *http.Request){
  if e!=nil{a.fail(w,e);return};n,e:=res.RowsAffected();if e!=nil{a.fail(w,e);return}
  if n==0{problem(w,409,"This task is no longer pending.");return}
  if e=tx.Commit();e!=nil{a.fail(w,e);return};writeJSON(w,200,map[string]bool{"ok":true})
+}
+
+// Save selected evidence through the same conflict, identity and provenance
+// checks for both queued and standalone manual imports. Only a queued task
+// may schedule follow-up work.
+func saveManualPreview(ctx context.Context,tx *sql.Tx,task manualQuery,dog Dog,preview manualPreview,saveUp,saveDown bool,root *Root)(int,int,error){
+ var e error
+ saved,review:=0,0
+ for _,rec:=range preview.Profiles{
+  _,e=storeRecord(ctx,tx,task.Source,rec,dog.ID)
+  if errors.Is(e,errConflict){
+   if e=conflict(ctx,tx,dog.ID,task.Source,rec.ID,"conflicting manual dog identity",rec);e!=nil{return saved,review,e}
+   review++;continue
+  }
+  if e!=nil{return saved,review,e}
+  saved++
+  item:=Sourced{Source:task.Source,Record:rec}
+  if e=saveSourceLocations(ctx,tx,dog.ID,item,"record");e!=nil{return saved,review,e}
+  if saveUp&&len(preview.Ancestors)>0{
+   canonical:=map[int]int64{1:dog.ID}
+   for _,entry:=range preview.Ancestors{
+    child:=canonical[entry.Position/2];if child==0{continue}
+    role:="sire";if entry.Position%2==1{role="dam"}
+    parent,err:=addParent(ctx,tx,child,&entry.Ref,role,task.Source,rec.ID);if err!=nil{return saved,review,err}
+    if parent==0{review++;continue}
+    canonical[entry.Position]=parent
+    if e=saveSourceLocations(ctx,tx,parent,item,role);e!=nil{return saved,review,e}
+    if root!=nil&&ancestorDirection(task.Direction){if e=enqueue(ctx,tx,*root,parent,task.Direction,task.Depth+manualAncestorDepth(entry.Position));e!=nil{return saved,review,e}}
+    saved++
+   }
+  }else if saveUp{
+   for _,p:=range []struct{ref *Ref;role string}{{rec.Sire,"sire"},{rec.Dam,"dam"}}{
+    if p.ref==nil{continue}
+    parent,err:=addParent(ctx,tx,dog.ID,p.ref,p.role,task.Source,rec.ID)
+    if err!=nil{return saved,review,err}
+    if parent==0{review++;continue}
+    if e=saveSourceLocations(ctx,tx,parent,item,p.role);e!=nil{return saved,review,e}
+    if root!=nil&&ancestorDirection(task.Direction){if e=enqueue(ctx,tx,*root,parent,task.Direction,task.Depth+1);e!=nil{return saved,review,e}}
+   }
+  }
+ }
+ dog,e=dogByID(ctx,tx,dog.ID);if e!=nil{return saved,review,e}
+ ids,e:=sourceIDs(ctx,tx,dog.ID);if e!=nil{return saved,review,e}
+ if saveDown{
+  for _,rec:=range preview.Children{
+   role:=""
+   if rec.Sire!=nil&&matches(dog,*rec.Sire,task.Source,ids){role="sire"}
+   if rec.Dam!=nil&&matches(dog,*rec.Dam,task.Source,ids){if role==""{role="dam"}else{role=""}}
+   if role==""{
+    if e=conflict(ctx,tx,dog.ID,task.Source,rec.ID,"unverified offspring relationship",rec);e!=nil{return saved,review,e}
+    review++;continue
+   }
+   child,err:=storeRecord(ctx,tx,task.Source,rec,0)
+   if errors.Is(err,errConflict){
+    if e=conflict(ctx,tx,dog.ID,task.Source,rec.ID,"conflicting offspring identity",rec);e!=nil{return saved,review,e}
+    review++;continue
+   }
+   if err!=nil{return saved,review,err}
+   item:=Sourced{Source:task.Source,Record:rec}
+   if e=saveSourceLocations(ctx,tx,child,item,"record");e!=nil{return saved,review,e}
+   e=setParent(ctx,tx,child,dog.ID,role,task.Source,rec.ID,rec)
+   if errors.Is(e,errConflict){review++;continue}
+   if e!=nil{return saved,review,e}
+   saved++
+   if e=saveSourceLocations(ctx,tx,dog.ID,item,role);e!=nil{return saved,review,e}
+   if task.Source==sccSource{
+    mate,mateRole:=rec.Dam,"dam";if role=="dam"{mate,mateRole=rec.Sire,"sire"}
+    if mate!=nil&&strings.HasPrefix(mate.ID,sccLitterPartnerPrefix){
+     mateID,err:=addParent(ctx,tx,child,mate,mateRole,task.Source,rec.ID)
+     if err!=nil{return saved,review,err}
+     if mateID==0{review++}else if e=saveSourceLocations(ctx,tx,mateID,item,mateRole);e!=nil{return saved,review,e}
+    }
+   }
+   if root!=nil&&task.Direction=="down"{
+    if e=enqueue(ctx,tx,*root,child,"down",task.Depth+1);e!=nil{return saved,review,e}
+    if root.OffspringAncestors{if e=enqueue(ctx,tx,*root,child,"up-offspring",0);e!=nil{return saved,review,e}}
+   }
+  }
+ }
+ if e=invalidateAncestorSearch(ctx,tx,dog.ID);e!=nil{return saved,review,e}
+ return saved,review,nil
 }
