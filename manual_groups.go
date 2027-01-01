@@ -30,7 +30,7 @@ func manualGroupSummary(members []manualQuery) manualQuery {
  // Prefer an actual LOF Select dog profile over a search page.
  if first.Source==sccSource{
   for i,link:=range first.Links{
-   if sccProfileID(link,false)!=""{
+   if sccManualProfileID(link)!=""{
     copy(first.Links[1:i+1],first.Links[:i]);first.Links[0]=link
     break
    }

@@ -147,10 +147,16 @@ func sccTabs(text string)bool{
 // arbitrary links in the graphical five-generation chart.
 func sccProfile(doc *html.Node,id string)(Record,error){
 	if !sccSlug.MatchString(id){return Record{},errors.New("invalid LOF Select profile link")}
+	return sccProfileAt(doc,id,sccOrigin+sccDogPath+id)
+}
+
+// sccProfileAt parses a profile whose identity and URL were already validated
+// by the caller. Manual imports also support numeric LOF Select profile links.
+func sccProfileAt(doc *html.Node,id,location string)(Record,error){
 	h:=tag(doc,"h1")
 	name:=nodeText(h)
 	if name==""{return Record{},errors.New("LOF Select dog heading missing")}
-	r:=Record{Ref:Ref{ID:id,Name:name},URL:sccOrigin+sccDogPath+id}
+	r:=Record{Ref:Ref{ID:id,Name:name},URL:location}
 	for _,icon:=range nodes(h,func(n *html.Node)bool{return n.Data=="img"||n.Data=="i"||n.Data=="svg"}){
 		for _,key:=range []string{"alt","aria-label","title"}{
 			if sex:=sccSex(attr(icon,key));sex!=""{

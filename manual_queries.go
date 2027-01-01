@@ -50,7 +50,7 @@ func manualLinks(ctx context.Context,q querier,s *PublicRegistry,d Dog,ids map[s
  var links []string
  switch s.Info.ID{
  case sccSource:
-  for id:=range ids[sccSource]{if sccSlug.MatchString(id){links=append(links,sccOrigin+sccDogPath+id)}}
+  for id:=range ids[sccSource]{if link:=sccManualProfileURL(id);link!=""{links=append(links,link)}}
   sort.Strings(links)
   if seed,e:=sccSeed(ctx,q,d.ID);e==nil&&sccSlug.MatchString(seed){links=append(links,sccOrigin+sccDogPath+seed)}
   links=append(links,sccOrigin+sccSearchPath)
@@ -112,7 +112,7 @@ func scanManual(s interface{Scan(...any)error})(manualQuery,error){
   seen:=map[string]bool{}
   normalized:=[]string{}
   for _,link:=range m.Links{
-   if id:=sccProfileID(link,false);id!=""{link=sccOrigin+sccDogPath+id}
+   if id:=sccManualProfileID(link);id!=""{link=sccManualProfileURL(id)}
    if !seen[link]{normalized=append(normalized,link);seen[link]=true}
   }
   m.Links=normalized
@@ -150,7 +150,7 @@ func (a App) manualDetail(w http.ResponseWriter,r *http.Request){
  ready:=false
  if task.Source==sccSource{
   ids,err:=sourceIDs(ctx,a.DB,dog.ID);if err!=nil{a.fail(w,err);return}
-  for _,link:=range task.Links{if id:=sccProfileID(link,false);id!=""&&ids[sccSource][id]{ready=true;break}}
+  for _,link:=range task.Links{if id:=sccManualProfileID(link);id!=""&&ids[sccSource][id]{ready=true;break}}
  }
  writeJSON(w,200,map[string]any{"task":task,"dog":dog,"ready_for_offspring":ready})
 }
@@ -183,8 +183,8 @@ type manualPreview struct{
 func manualURL(source,raw string)(string,error){
  raw=strings.TrimSpace(raw)
  if source==sccSource{
-  if id:=sccProfileID(raw,false);id!=""{return sccOrigin+sccDogPath+id,nil}
-  return "",errors.New("Paste the actual Centrale Canine LOF Select dog profile URL: https://www.centrale-canine.fr/lofselect/chien/<name>-<id>, not the search page or an external link.")
+  if id:=sccManualProfileID(raw);id!=""{return sccManualProfileURL(id),nil}
+  return "",errors.New("Paste the actual Centrale Canine LOF Select dog profile URL: https://www.centrale-canine.fr/lofselect/chien/<name>-<id> or https://www.centrale-canine.fr/lofselect/chien-ws/<id>, not the search page or an external link.")
  }else if source==afSource{
   u,e:=url.Parse(raw)
   if e==nil&&u.Scheme=="https"&&u.Host=="www.afboxer.com"&&u.User==nil&&u.Fragment==""&&u.Opaque==""&&!u.ForceQuery&&u.RawPath==""{
@@ -208,10 +208,10 @@ func manualLines(text string)[]string{
  return lines
 }
 func manualSCCProfile(in manualInput,d Dog,location string)(Record,error){
- id:=sccProfileID(location,false)
+ id:=sccManualProfileID(location)
  if in.HTML!="" && !strings.Contains(strings.ToLower(in.Text),"générations") && !strings.Contains(strings.ToLower(in.Text),"descendance"){
   if doc,e:=html.Parse(strings.NewReader(in.HTML));e==nil{
-   if rec,e:=sccProfile(doc,id);e==nil{return rec,nil}
+   if rec,e:=sccManualProfile(doc,id);e==nil{return rec,nil}
   }
  }
  // Plain clipboard text loses the heading markup. Use only a line
@@ -230,11 +230,11 @@ func manualSCCProfile(in manualInput,d Dog,location string)(Record,error){
    b.WriteString("<p>"+stdhtml.EscapeString(strings.TrimSpace(cell))+"</p>")
   }
  }
- if !active&&in.HTML!=""{if rich,err:=html.Parse(strings.NewReader(in.HTML));err==nil{if rec,e:=sccProfile(rich,id);e==nil{return rec,nil}}}
+ if !active&&in.HTML!=""{if rich,err:=html.Parse(strings.NewReader(in.HTML));err==nil{if rec,e:=sccManualProfile(rich,id);e==nil{return rec,nil}}}
  if !active{return Record{},errors.New("The selected dog's name was not found on the copied profile. Copy the full profile, including its name, Boxer breed, LOF, and Père/Mère labels.")}
  doc,e:=html.Parse(strings.NewReader(b.String()));if e!=nil{return Record{},e}
- rec,e:=sccProfile(doc,id)
- if e!=nil&&in.HTML!=""{if rich,err:=html.Parse(strings.NewReader(in.HTML));err==nil{return sccProfile(rich,id)}}
+ rec,e:=sccManualProfile(doc,id)
+ if e!=nil&&in.HTML!=""{if rich,err:=html.Parse(strings.NewReader(in.HTML));err==nil{return sccManualProfile(rich,id)}}
  return rec,e
 }
 
@@ -261,7 +261,7 @@ func manualSCCProfileSex(in manualInput,rec *Record)error{
    }
    // Some copies place the accessible sex label outside the heading.
    // Use a rich profile only when its identity corroborates the plain text.
-   if rich,e:=sccProfile(doc,rec.ID);e==nil&&normalize(rich.Name)==normalize(rec.Name)&&
+   if rich,e:=sccManualProfile(doc,rec.ID);e==nil&&normalize(rich.Name)==normalize(rec.Name)&&
     (rec.DOB!=""&&rec.DOB==rich.DOB||registrationKey(rec.Ref)!=""&&registrationKey(rec.Ref)==registrationKey(rich.Ref))&&compatible(Dog{DOB:rec.DOB},rich.Ref)&&(registrationKey(rec.Ref)==""||registrationKey(rich.Ref)==""||registrationKey(rec.Ref)==registrationKey(rich.Ref)){
     if e:=accept(rich.Sex);e!=nil{return e}
    }
@@ -370,7 +370,7 @@ func manualParse(task manualQuery,d Dog,ids map[string]map[string]bool,in manual
    if len(profiles)!=1{return out,errors.New("The pasted profile does not match the selected dog by its known identity.")}
   case "offspring":
    if !allowChildren{return out,errors.New("Offspring indexing is not enabled at this generation.")}
-   id:=sccProfileID(location,false)
+   id:=sccManualProfileID(location)
    verified:=ids[sccSource][id]
    fullPage:=false
    for _,line:=range manualLines(in.Text){if strings.HasPrefix(strings.ToLower(line),"descendance")||strings.HasSuffix(strings.ToLower(line)," - descendance"){fullPage=true;break}}

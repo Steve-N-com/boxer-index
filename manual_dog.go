@@ -27,7 +27,7 @@ func (a App) manualDogDetail(w http.ResponseWriter,r *http.Request){
  appendLink:=func(link string){if !seen[link]{links=append(links,link);seen[link]=true}}
  for _,loc:=range locations{
   if loc.Source!=source{continue}
-  if source==sccSource&&!ids[source][sccProfileID(loc.Location,false)]{continue}
+  if source==sccSource&&!ids[source][sccManualProfileID(loc.Location)]{continue}
   if link,err:=manualURL(source,loc.Location);err==nil{appendLink(link)}
  }
  for _,link:=range manualLinks(ctx,a.DB,&PublicRegistry{Info:RegistryInfo{ID:source}},dog,ids){appendLink(link)}
