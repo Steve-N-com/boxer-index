@@ -325,3 +325,10 @@ test('manual descendant imports can confirm the selected dog sex when unknown',a
  assert.equal(requests[0].parent_sex,'F');
  assert.equal(requests[0].descendants.text,'descendants page');
 });
+
+test('manual query prefills the numeric LOF Select dog URL, but not a search URL',()=>{
+ const {run}=fixture(async()=>response({}),'#manual-dog/8');
+ const htmlFor=url=>run("manualDetailPage({standalone:true,task:{source:'centrale-canine',state:'pending',links:["+JSON.stringify(url)+"]},dog:{id:8,name:'Test Boxer',sex:'F',registrations:[]}})");
+ assert.match(htmlFor('https://www.centrale-canine.fr/lofselect/chien-ws/6243952'),/id="manual-url"[^>]*value="https:\/\/www\.centrale-canine\.fr\/lofselect\/chien-ws\/6243952"/);
+ assert.match(htmlFor('https://www.centrale-canine.fr/lofselect/recherche-chien'),/id="manual-url"[^>]*value=""/);
+});

@@ -97,7 +97,7 @@ function manualDetailPage(data){
  const t=data.task,d=data.dog,standalone=!!data.standalone;
  const first=(t.links||[])[0]||'';
  const scc=t.source==='centrale-canine';
- const direct=first.includes('/chien/');
+ const direct=first.includes('/chien/')||first.includes('/chien-ws/');
  const linkList=(t.links||[]).map(u=>'<li>'+manualLink(u)+'</li>').join('');
  const reg=(d.registrations||[]).map(r=>r.registry.toUpperCase()+' '+r.registration.toUpperCase()).join(' · ');
  const back=standalone?'<a class="secondary" href="#dog/'+Number(d.id)+'">Back to dog</a>':'<a class="secondary" href="#manual">Back to manual queries</a>';
