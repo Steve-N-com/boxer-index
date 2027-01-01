@@ -32,7 +32,10 @@ type manualQuery struct {
  Name string `json:"name"`
  Direction string `json:"direction"`
  Directions []string `json:"directions,omitempty"`
+ NeededDirections []string `json:"needed_directions,omitempty"`
  TaskCount int `json:"task_count,omitempty"`
+ CoveredCount int `json:"covered_count,omitempty"`
+ Coverage string `json:"coverage,omitempty"`
  Source string `json:"source"`
  Reason string `json:"reason"`
  Links []string `json:"links"`
@@ -40,7 +43,7 @@ type manualQuery struct {
  Updated time.Time `json:"updated_at"`
 }
 
-const manualCols="m.id,m.job_id,m.run,m.depth,m.root_id,m.dog_id,d.name,m.direction,m.source,m.reason,m.links,m.state,m.updated_at"
+const manualCols="m.id,m.job_id,m.run,m.depth,m.root_id,m.dog_id,d.name,m.direction,m.source,m.reason,m.links,m.state,m.updated_at,m.coverage"
 
 func manualSupported(source string)bool{
  switch source{case sccSource,afSource,afExhibitionSource,cediaSource:return true}
@@ -104,7 +107,7 @@ func saveManualFailures(ctx context.Context,q querier,j Job,failures map[string]
 }
 func scanManual(s interface{Scan(...any)error})(manualQuery,error){
  var m manualQuery;var links []byte
- e:=s.Scan(&m.ID,&m.JobID,&m.Run,&m.Depth,&m.RootID,&m.DogID,&m.Name,&m.Direction,&m.Source,&m.Reason,&links,&m.State,&m.Updated)
+ e:=s.Scan(&m.ID,&m.JobID,&m.Run,&m.Depth,&m.RootID,&m.DogID,&m.Name,&m.Direction,&m.Source,&m.Reason,&links,&m.State,&m.Updated,&m.Coverage)
  if e==nil{e=json.Unmarshal(links,&m.Links)}
  if e==nil&&m.Source==sccSource{
   // Existing queued tasks may contain the older short profile route.
@@ -120,16 +123,19 @@ func scanManual(s interface{Scan(...any)error})(manualQuery,error){
  return m,e
 }
 func manualByID(ctx context.Context,q querier,id int64)(manualQuery,error){
- return scanManual(q.QueryRowContext(ctx,"SELECT "+manualCols+" FROM manual_queries m JOIN dogs d ON d.id=m.dog_id WHERE m.id=$1",id))
+ return scanManual(q.QueryRowContext(ctx,"SELECT "+manualCols+" FROM manual_query_coverage m JOIN dogs d ON d.id=m.dog_id WHERE m.id=$1",id))
 }
 func (a App) manualList(w http.ResponseWriter,r *http.Request){
  p,e:=parsePage(r,50);if e!=nil{problem(w,400,e.Error());return}
  ctx:=r.Context()
  tx,e:=a.DB.BeginTx(ctx,&sql.TxOptions{Isolation:sql.LevelRepeatableRead,ReadOnly:true});if e!=nil{a.fail(w,e);return};defer tx.Rollback()
+ // Apply coverage before pagination and grouping. Groups with at least
+ // one uncovered request remain visible, including their covered members.
+ includeCovered:=r.URL.Query().Get("include_covered")=="true"
  var total int64
- if e=tx.QueryRowContext(ctx,"SELECT count(DISTINCT (dog_id,source)) FROM manual_queries WHERE state='pending'").Scan(&total);e!=nil{a.fail(w,e);return}
+ if e=tx.QueryRowContext(ctx,"SELECT count(DISTINCT (dog_id,source)) FROM manual_query_coverage WHERE state='pending' AND ($1 OR coverage='')",includeCovered).Scan(&total);e!=nil{a.fail(w,e);return}
  page:=newPage[manualQuery](p,total)
- rows,e:=tx.QueryContext(ctx,"WITH grouped AS (SELECT dog_id,source,min(updated_at) oldest,min(id) first_id FROM manual_queries WHERE state='pending' GROUP BY dog_id,source ORDER BY oldest,first_id LIMIT $1 OFFSET $2) SELECT "+manualCols+" FROM grouped g JOIN manual_queries m ON m.dog_id=g.dog_id AND m.source=g.source JOIN dogs d ON d.id=m.dog_id WHERE m.state='pending' ORDER BY g.oldest,g.first_id,m.id",page.PageSize,page.offset())
+ rows,e:=tx.QueryContext(ctx,"WITH grouped AS (SELECT dog_id,source,min(updated_at) oldest,min(id) first_id FROM manual_query_coverage WHERE state='pending' AND ($3 OR coverage='') GROUP BY dog_id,source ORDER BY oldest,first_id LIMIT $1 OFFSET $2) SELECT "+manualCols+" FROM grouped g JOIN manual_query_coverage m ON m.dog_id=g.dog_id AND m.source=g.source JOIN dogs d ON d.id=m.dog_id WHERE m.state='pending' ORDER BY g.oldest,g.first_id,m.id",page.PageSize,page.offset(),includeCovered)
  if e!=nil{a.fail(w,e);return}
  var members []manualQuery
  for rows.Next(){

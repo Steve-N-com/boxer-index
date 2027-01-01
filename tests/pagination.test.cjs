@@ -335,3 +335,25 @@ test('manual query prefills the numeric LOF Select dog URL, but not a search URL
  assert.match(htmlFor('https://www.centrale-canine.fr/lofselect/chien-ws/6243952'),/id="manual-url"[^>]*value="https:\/\/www\.centrale-canine\.fr\/lofselect\/chien-ws\/6243952"/);
  assert.match(htmlFor('https://www.centrale-canine.fr/lofselect/recherche-chien'),/id="manual-url"[^>]*value=""/);
 });
+
+test('manual queries default to actionable groups and can reveal covered groups',async()=>{
+ const requests=[];
+ const {run,elements}=fixture(async url=>{
+  requests.push(url);
+  if(url==='/api/status')return response({manual_queries:0,conflicts:0});
+  if(url.startsWith('/api/manual-queries?'))return response({page:1,page_size:25,total:0,total_pages:1,items:[]});
+  throw Error('unexpected network request '+url);
+ },'#manual');
+ await run('render()');
+ assert.match(elements.get('#view').innerHTML,/Show already covered queries/);
+ assert.match(elements.get('#view').innerHTML,/No manual queries requiring additional data/);
+ assert.equal(requests[1],'/api/manual-queries?page=1&page_size=25');
+ await run('manualList.includeCovered=true; render()');
+ assert.match(requests[3],/include_covered=true/);
+ assert.match(elements.get('#view').innerHTML,/id="manual-include-covered" checked/);
+ const covered=run("manualCard({id:1,dog_id:8,name:'Test Boxer',source:'centrale-canine',state:'pending',direction:'up',task_count:1,covered_count:1,coverage:'Both parents are already indexed.',reason:'Blocked'})");
+ assert.match(covered,/Already covered:/);
+ assert.match(covered,/Both parents are already indexed/);
+ const mixed=run("manualCard({id:1,dog_id:8,name:'Test Boxer',source:'centrale-canine',state:'pending',direction:'up',directions:['up','down'],needed_directions:['down'],task_count:2,covered_count:1,reason:'Blocked'})");
+ assert.match(mixed,/Still needed: Offspring/);
+});

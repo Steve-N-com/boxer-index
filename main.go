@@ -163,7 +163,7 @@ func (a App) status(w http.ResponseWriter, r *http.Request) {
 		count(*) FILTER (WHERE j.state='cancelled'),
 		(SELECT count(*) FROM conflicts WHERE NOT resolved),
 		(SELECT count(*) FROM catalogue),
-		(SELECT count(DISTINCT (dog_id,source)) FROM manual_queries WHERE state='pending')
+		(SELECT count(DISTINCT (dog_id,source)) FROM manual_query_coverage WHERE state='pending' AND coverage='')
 		FROM jobs j JOIN roots r ON r.dog_id=j.root_id AND r.run=j.run`).Scan(&dogs, &roots, &queued, &running, &failed, &paused, &cancelled, &conflicts, &catalogue, &manual)
 	if e != nil {
 		a.fail(w, e)

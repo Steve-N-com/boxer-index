@@ -16,17 +16,26 @@ type manualScope struct {
 func manualGroupSummary(members []manualQuery) manualQuery {
  first:=members[0]
  first.TaskCount=len(members)
+ first.CoveredCount=0
+ first.Coverage=""
  first.Directions=nil
+ first.NeededDirections=nil
  first.Links=nil
- var reasons []string
+ var reasons,coverageReasons []string
+ seenCoverage,needed:=map[string]bool{},map[string]bool{}
  dirs,links,seenReasons:=map[string]bool{},map[string]bool{},map[string]bool{}
  for _,m:=range members{
+  if m.Coverage!=""{
+   first.CoveredCount++
+   if !seenCoverage[m.Coverage]{seenCoverage[m.Coverage]=true;coverageReasons=append(coverageReasons,m.Coverage)}
+  }else if !needed[m.Direction]{needed[m.Direction]=true;first.NeededDirections=append(first.NeededDirections,m.Direction)}
   if !dirs[m.Direction]{dirs[m.Direction]=true;first.Directions=append(first.Directions,m.Direction)}
   if m.Reason!=""&&!seenReasons[m.Reason]{seenReasons[m.Reason]=true;reasons=append(reasons,m.Reason)}
   for _,link:=range m.Links{if !links[link]{links[link]=true;first.Links=append(first.Links,link)}}
   if m.Updated.Before(first.Updated){first.Updated=m.Updated}
  }
  first.Reason=strings.Join(reasons,"; ")
+ if first.CoveredCount==first.TaskCount{first.Coverage=strings.Join(coverageReasons," ")}
  // Prefer an actual LOF Select dog profile over a search page.
  if first.Source==sccSource{
   for i,link:=range first.Links{
@@ -40,7 +49,7 @@ func manualGroupSummary(members []manualQuery) manualQuery {
 }
 
 func manualGroupMembers(ctx context.Context,q querier,task manualQuery)([]manualQuery,error){
- rows,e:=q.QueryContext(ctx,"SELECT "+manualCols+" FROM manual_queries m JOIN dogs d ON d.id=m.dog_id WHERE m.dog_id=$1 AND m.source=$2 AND m.state='pending' ORDER BY m.id",task.DogID,task.Source)
+ rows,e:=q.QueryContext(ctx,"SELECT "+manualCols+" FROM manual_query_coverage m JOIN dogs d ON d.id=m.dog_id WHERE m.dog_id=$1 AND m.source=$2 AND m.state='pending' ORDER BY m.id",task.DogID,task.Source)
  if e!=nil{return nil,e}
  defer rows.Close()
  var members []manualQuery
