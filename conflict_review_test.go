@@ -180,3 +180,73 @@ func TestKeepIndexedParentAndSourceLinkIntegration(t *testing.T){
  if c.CanKeepSource{t.Fatalf("invented a source link %+v",c)}
  choose(c,c.Token,409)
 }
+
+func TestDirectDogIdentityMergeIntegration(t *testing.T){
+ for _,duplicate:=range []bool{false,true}{
+  name:="source only";if duplicate{name="linked duplicate"}
+  t.Run(name,func(t *testing.T){
+   db:=testDB(t);ctx:=context.Background()
+   tx,e:=db.BeginTx(ctx,nil);if e!=nil{t.Fatal(e)}
+   must:=func(e error){t.Helper();if e!=nil{t.Fatal(e)}}
+   seed:=Ref{Name:"Hannibal Optima Grata",Sex:"M"}
+   dog,e:=resolve(ctx,tx,"",seed,0);must(e)
+   sire,e:=addParent(ctx,tx,dog,&Ref{Name:"Ego de Joanxichcan",Sex:"M"},"sire","manual","seed");must(e)
+   dam,e:=addParent(ctx,tx,dog,&Ref{Name:"Anthea Optima Grata",Sex:"F"},"dam","manual","seed");must(e)
+   report:=Record{Ref:Ref{ID:"107",Name:"Hannibal Optima grata",DOB:"2006-06-24",Sex:"M"},Colour:"Fawn",URL:"https://database.boxeren.dk/hund.php?hid=107",Sire:&Ref{ID:"106",Name:"Ego de Joanxichcan"},Dam:&Ref{ID:"109",Name:"Anthea Optima grata"}}
+   var donor,child int64
+   if duplicate{
+    donor,e=storeRecord(ctx,tx,"boxeren",report,0);must(e)
+    if donor==dog{t.Fatal("expected separate canonical record")}
+    must(saveSourceLocations(ctx,tx,donor,Sourced{Source:"boxeren",Record:report},"record"))
+    // The source's duplicate also has distinct but explicitly reported
+    // parent records. Keep the selected dog's links and review the variants.
+    _,e=addParent(ctx,tx,donor,report.Sire,"sire","boxeren",report.ID);must(e)
+    _,e=addParent(ctx,tx,donor,report.Dam,"dam","boxeren",report.ID);must(e)
+    child,e=resolve(ctx,tx,"",Ref{Name:"Known Child",DOB:"2010-01-01",Sex:"F"},0);must(e)
+    must(setParent(ctx,tx,child,donor,"sire","boxeren",report.ID,report))
+    _,e=tx.ExecContext(ctx,"INSERT INTO roots(dog_id,run) VALUES($1,1)",dog);must(e)
+    _,e=tx.ExecContext(ctx,"INSERT INTO jobs(root_id,run,dog_id,direction,depth,state) VALUES($1,1,$1,'up',1,'paused'),($1,1,$2,'up',0,'queued')",dog,donor);must(e)
+    _,e=tx.ExecContext(ctx,`INSERT INTO manual_queries(root_id,dog_id,job_id,run,depth,direction,source,reason,links)
+     SELECT root_id,dog_id,id,run,depth,direction,'cedia','blocked','[]' FROM jobs WHERE dog_id IN ($1,$2)`,dog,donor);must(e)
+   }
+   must(conflict(ctx,tx,dog,"boxeren","107",dogIdentityReason,report))
+   must(tx.Commit())
+   get:=func()reviewItem{
+    t.Helper();c,e:=scanReview(db.QueryRowContext(ctx,"SELECT "+reviewCols+" FROM conflicts WHERE dog_id=$1 AND reason=$2 AND NOT resolved",dog,dogIdentityReason));must(e)
+    must(prepareReview(ctx,db,&c));return c
+   }
+   post:=func(c reviewItem,token string,want int){
+    t.Helper();req:=httptest.NewRequest("POST","/api/conflicts/1/resolve",strings.NewReader(string(jsonBytes(map[string]string{"choice":"merge_dog","token":token}))))
+    req.SetPathValue("id",strconv.FormatInt(c.ID,10));w:=httptest.NewRecorder();App{DB:db}.resolveReview(w,req)
+    if w.Code!=want{t.Fatalf("HTTP %d want %d: %s",w.Code,want,w.Body.String())}
+   }
+   c:=get();if !c.CanMergeDog||c.MergeFrom!=donor{t.Fatalf("merge unavailable %+v",c)}
+   post(c,"stale",409);post(c,c.Token,200)
+   d,e:=dogByID(ctx,db,dog);must(e)
+   if d.Name!=seed.Name||d.DOB!=report.DOB||d.Colour!="Fawn"||*d.SireID!=sire||*d.DamID!=dam{t.Fatalf("incorrect merged dog %+v",d)}
+   ids,e:=sourceIDs(ctx,db,dog);must(e);if !ids["boxeren"]["107"]{t.Fatal("source identity not retained")}
+   var n int
+   must(db.QueryRow("SELECT count(*) FROM source_locations WHERE dog_id=$1 AND location=$2",dog,report.URL).Scan(&n));if n!=1{t.Fatalf("source link count %d",n)}
+   if duplicate{
+    must(db.QueryRow("SELECT count(*) FROM dogs WHERE id=$1",donor).Scan(&n));if n!=0{t.Fatal("duplicate not absorbed")}
+    must(db.QueryRow("SELECT count(*) FROM dogs WHERE id=$1 AND sire_id=$2",child,dog).Scan(&n));if n!=1{t.Fatal("offspring not transferred")}
+    must(db.QueryRow("SELECT count(*) FROM dog_merge_history WHERE absorbed_id=$1 AND survivor_id=$2",donor,dog).Scan(&n));if n!=1{t.Fatal("merge audit missing")}
+    must(db.QueryRow("SELECT count(*) FROM jobs WHERE dog_id=$1 AND state='paused' AND depth=0",dog).Scan(&n));if n!=1{t.Fatal("queue state not preserved")}
+    must(db.QueryRow("SELECT count(*) FROM manual_queries WHERE dog_id=$1 AND state='pending'",dog).Scan(&n));if n!=1{t.Fatal("manual requests lost or duplicated")}
+    must(db.QueryRow("SELECT count(*) FROM conflicts WHERE dog_id=$1 AND reason IN ('conflicting sire','conflicting dam') AND NOT resolved",dog).Scan(&n));if n!=2{t.Fatal("alternative parent evidence not retained")}
+   }
+  })
+ }
+}
+
+func TestDirectDogMergeRejectsContradictoryIdentity(t *testing.T){
+ db:=testDB(t);ctx:=context.Background()
+ tx,e:=db.BeginTx(ctx,nil);if e!=nil{t.Fatal(e)}
+ dog,e:=resolve(ctx,tx,"",Ref{Name:"Example Boxer",Registry:"NHSB",Registration:"123",DOB:"2020-01-01",Sex:"M"},0);if e!=nil{t.Fatal(e)}
+ if e=tx.Commit();e!=nil{t.Fatal(e)}
+ d,e:=dogByID(ctx,db,dog);if e!=nil{t.Fatal(e)}
+ for _,r:=range []Ref{{ID:"a",Name:d.Name,Registry:"NHSB",Registration:"456"},{ID:"b",Name:d.Name,DOB:"2021-01-01"},{ID:"c",Name:d.Name,Sex:"F"}}{
+  p,e:=directDogMergePlan(ctx,db,d,"source",r.ID,Record{Ref:r})
+  if e!=nil||p.Allowed||p.Blocked==""{t.Fatalf("accepted conflicting identity %+v %v",p,e)}
+ }
+}

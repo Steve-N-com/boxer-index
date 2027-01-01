@@ -197,3 +197,13 @@ CREATE TABLE IF NOT EXISTS conflict_identity_decisions (
  decided_at timestamptz NOT NULL DEFAULT now(),
  PRIMARY KEY(dog_id,source,source_id)
 );
+
+-- Audit compatible, explicitly confirmed canonical duplicate consolidations.
+CREATE TABLE IF NOT EXISTS dog_merge_history (
+ absorbed_id bigint PRIMARY KEY,
+ survivor_id bigint NOT NULL,
+ conflict_id bigint NOT NULL,
+ absorbed_snapshot jsonb NOT NULL,
+ survivor_snapshot jsonb NOT NULL,
+ merged_at timestamptz NOT NULL DEFAULT now()
+);
