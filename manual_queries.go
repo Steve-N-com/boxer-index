@@ -326,7 +326,9 @@ func manualParse(task manualQuery,d Dog,ids map[string]map[string]bool,in manual
     parent=rec
     profiles=candidates
    }
-   rows,e:=manualRows(in,parent);if e!=nil{return out,e}
+   rows,warnings,e:=manualSCCCards(in.Text,parent);if e!=nil{return out,e}
+   if len(rows)==0{rows,e=manualRows(in,parent);if e!=nil{return out,e}}
+   out.Warnings=append(out.Warnings,warnings...)
    children[""]=rows
   default:return out,errors.New("Choose profile or offspring.")
   }
@@ -443,6 +445,14 @@ func (a App) manualSubmit(w http.ResponseWriter,r *http.Request){
    if e!=nil{a.fail(w,e);return}
    saved++
    if e=saveSourceLocations(ctx,tx,dog.ID,item,role);e!=nil{a.fail(w,e);return}
+   if task.Source==sccSource{
+    mate,mateRole:=rec.Dam,"dam";if role=="dam"{mate,mateRole=rec.Sire,"sire"}
+    if mate!=nil&&strings.HasPrefix(mate.ID,sccLitterPartnerPrefix){
+     mateID,err:=addParent(ctx,tx,child,mate,mateRole,task.Source,rec.ID)
+     if err!=nil{a.fail(w,err);return}
+     if mateID==0{review++}else if e=saveSourceLocations(ctx,tx,mateID,item,mateRole);e!=nil{a.fail(w,e);return}
+    }
+   }
    if e=enqueue(ctx,tx,root,child,"down",depth+1);e!=nil{a.fail(w,e);return}
    if root.OffspringAncestors{if e=enqueue(ctx,tx,root,child,"up-offspring",0);e!=nil{a.fail(w,e);return}}
   }
