@@ -104,6 +104,17 @@ func scanManual(s interface{Scan(...any)error})(manualQuery,error){
  var m manualQuery;var links []byte
  e:=s.Scan(&m.ID,&m.JobID,&m.Run,&m.Depth,&m.RootID,&m.DogID,&m.Name,&m.Direction,&m.Source,&m.Reason,&links,&m.State,&m.Updated)
  if e==nil{e=json.Unmarshal(links,&m.Links)}
+ if e==nil&&m.Source==sccSource{
+  // Existing queued tasks may contain the older short profile route.
+  // Normalize only recognised profile links; retain search or other evidence.
+  seen:=map[string]bool{}
+  normalized:=[]string{}
+  for _,link:=range m.Links{
+   if id:=sccProfileID(link,false);id!=""{link=sccOrigin+sccDogPath+id}
+   if !seen[link]{normalized=append(normalized,link);seen[link]=true}
+  }
+  m.Links=normalized
+ }
  return m,e
 }
 func manualByID(ctx context.Context,q querier,id int64)(manualQuery,error){
@@ -154,6 +165,7 @@ func manualURL(source,raw string)(string,error){
  raw=strings.TrimSpace(raw)
  if source==sccSource{
   if id:=sccProfileID(raw,false);id!=""{return sccOrigin+sccDogPath+id,nil}
+  return "",errors.New("Paste the actual Centrale Canine LOF Select dog profile URL: https://www.centrale-canine.fr/lofselect/chien/<name>-<id>, not the search page or an external link.")
  }else if source==afSource{
   u,e:=url.Parse(raw)
   if e==nil&&u.Scheme=="https"&&u.Host=="www.afboxer.com"&&u.User==nil&&u.Fragment==""&&u.Opaque==""&&!u.ForceQuery&&u.RawPath==""{

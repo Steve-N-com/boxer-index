@@ -347,7 +347,7 @@ func (a App) saveRoot(w http.ResponseWriter, r *http.Request) {
 	if in.SCCURL != nil && strings.TrimSpace(*in.SCCURL) != "" {
 		sccID = sccProfileID(*in.SCCURL, false)
 		if sccID == "" {
-			problem(w, 400, "Enter a Centrale Canine dog profile URL: https://www.centrale-canine.fr/chien/<name>-<id>")
+			problem(w, 400, "Enter a Centrale Canine dog profile URL: https://www.centrale-canine.fr/lofselect/chien/<name>-<id>")
 			return
 		}
 	}

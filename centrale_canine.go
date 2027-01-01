@@ -20,7 +20,11 @@ import (
 const sccSource = "centrale-canine"
 const sccOrigin = "https://www.centrale-canine.fr"
 const sccSearchPath = "/lofselect/recherche-chien"
-const sccDogPath = "/chien/"
+// LOF Select publishes dog profiles below /lofselect/chien/. Accept
+// the historical short route for saved links and source identity, but
+// use the observed LOF Select route for new links and browser navigation.
+const sccDogPath = "/lofselect/chien/"
+const sccLegacyDogPath = "/chien/"
 
 var sccSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,180}-[0-9]{1,15}$`)
 var sccCount = regexp.MustCompile(`(?i)^([0-9]+)\s+(?:résultats?|chiens? trouvés?|descendants?|chiots?|chiens?)$`)
@@ -37,8 +41,10 @@ func sccProfileID(raw string, relative bool) string {
 	} else if u.Scheme != "https" || u.Host != "www.centrale-canine.fr" {
 		return ""
 	}
-	if !strings.HasPrefix(u.Path,sccDogPath) { return "" }
-	id := strings.TrimPrefix(u.Path,sccDogPath)
+	prefix:=sccDogPath
+	if strings.HasPrefix(u.Path,sccLegacyDogPath){prefix=sccLegacyDogPath}
+	if !strings.HasPrefix(u.Path,prefix) { return "" }
+	id := strings.TrimPrefix(u.Path,prefix)
 	if !sccSlug.MatchString(id) { return "" }
 	return id
 }

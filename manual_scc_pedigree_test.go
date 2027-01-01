@@ -229,18 +229,20 @@ GENODOG
 Mentions Légales
 `
 
+const fullSCCActualURL = "https://www.centrale-canine.fr/lofselect/chien/over-moon-con-tilia-6969155"
+
 func fullSCCDog() Dog {
  return Dog{Name:"Over The Moon Con Tilia",Sex:"M",Registrations:[]Ref{{Registry:"LOF",Registration:"153358/22256"}}}
 }
 
 func TestManualSCCFullPedigree(t *testing.T) {
  task:=manualQuery{Source:sccSource,Direction:"up"}
- in:=manualInput{URL:sccOrigin+sccDogPath+sccFixtureID,Mode:"profile",Text:fullSCCSummary+fullSCCChart+fullSCCFooter}
+ in:=manualInput{URL:fullSCCActualURL,Mode:"profile",Text:fullSCCSummary+fullSCCChart+fullSCCFooter}
  p,e:=manualParse(task,fullSCCDog(),nil,in,false,-1)
  if e!=nil{t.Fatal(e)}
  if len(p.Profiles)!=1||len(p.Ancestors)!=30||len(p.Warnings)!=1||!strings.Contains(p.Warnings[0],"29 of 32"){t.Fatalf("profile %d ancestors %d",len(p.Profiles),len(p.Ancestors))}
  rec:=p.Profiles[0]
- if rec.DOB!="2018-04-25"||rec.Colour!="Fauve"||rec.Dam.Registration!="146443/25340"{t.Fatalf("profile %+v",rec)}
+ if rec.URL!=fullSCCActualURL||rec.ID!="over-moon-con-tilia-6969155"||rec.DOB!="2018-04-25"||rec.Colour!="Fauve"||rec.Dam.Registration!="146443/25340"{t.Fatalf("profile %+v",rec)}
  positions:=map[int]Ref{}
  for _,a:=range p.Ancestors{positions[a.Position]=a.Ref}
  if positions[2].Name!="Easy Rider V.d. Matenhof"||positions[4].Name!="Karnivale de la Finca Sapho"||positions[6].Name!="Dizara's Wicked Game"||positions[31].Name!="Utopia Con Tilia"||positions[32].Name!=""{t.Fatalf("positions %+v",positions)}
@@ -280,7 +282,7 @@ MASSILIA DU CHENE FEUILLU
 0 (0%)	0 (0%)	0 (0%)	0 (0%)	2 (100%)	2 (100%)
 Total des descendants	1 (1%)	7 (6%)	10 (9%)	3 (3%)	89 (81%)	110 (100%)
 `
- in:=manualInput{URL:sccOrigin+sccDogPath+sccFixtureID,Mode:"offspring",Text:summary+stats+fullSCCFooter}
+ in:=manualInput{URL:fullSCCActualURL,Mode:"offspring",Text:summary+stats+fullSCCFooter}
  if _,err:=manualParse(task,fullSCCDog(),nil,in,true,0);err==nil||!strings.Contains(err.Error(),"mating partners"){t.Fatalf("expected helpful error, got %v",err)}
  in.Text=summary+"Descendance20 portées, 110 chiots soit une prolificité de 6 chiots\nNom\tSexe\tNuméro LOF\nExample Puppy\tFemelle\t170000\n"+stats+fullSCCFooter
  p,e:=manualParse(task,fullSCCDog(),nil,in,true,0)
@@ -297,7 +299,7 @@ func TestManualSCCFullPedigreeSave(t *testing.T) {
  j:=Job{ID:1,RootID:1,Run:1,DogID:1,Direction:"up"}
  if e:=saveManualFailures(ctx,db,j,map[string]manualFailure{sccSource:{reason:"HTTP 403"}});e!=nil{t.Fatal(e)}
  a:=App{DB:db}
- in:=manualInput{URL:sccOrigin+sccDogPath+sccFixtureID,Mode:"profile",Text:fullSCCSummary+fullSCCChart+fullSCCFooter}
+ in:=manualInput{URL:fullSCCActualURL,Mode:"profile",Text:fullSCCSummary+fullSCCChart+fullSCCFooter}
  post:=func()[]byte{
   t.Helper()
   r:=httptest.NewRequest("POST","/api/manual-queries/1/paste",strings.NewReader(string(jsonBytes(in))))

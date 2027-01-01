@@ -49,8 +49,9 @@ func TestManualTaskLifecycleIntegration(t *testing.T){
  INSERT INTO jobs(id,root_id,run,dog_id,direction,depth,state) VALUES(1,1,1,1,'down',0,'done');
  SELECT setval('dogs_id_seq',1);SELECT setval('jobs_id_seq',1);`);e!=nil{t.Fatal(e)}
  j:=Job{ID:1,RootID:1,Run:1,DogID:1,Direction:"down"}
- failures:=map[string]manualFailure{sccSource:{reason:"registry HTTP 403",links:[]string{sccOrigin+sccSearchPath}}}
+ failures:=map[string]manualFailure{sccSource:{reason:"registry HTTP 403",links:[]string{sccOrigin+sccLegacyDogPath+sccFixtureID,sccOrigin+sccDogPath+sccFixtureID,sccOrigin+sccSearchPath}}}
  for i:=0;i<2;i++{if e:=saveManualFailures(ctx,db,j,failures);e!=nil{t.Fatal(e)}}
+ task,e:=manualByID(ctx,db,1);if e!=nil||len(task.Links)!=2||task.Links[0]!=sccOrigin+sccDogPath+sccFixtureID||task.Links[1]!=sccOrigin+sccSearchPath{t.Fatalf("normalized task links %+v %v",task,e)}
  var n int
  if e:=db.QueryRow("SELECT count(*) FROM manual_queries").Scan(&n);e!=nil||n!=1{t.Fatalf("tasks %d %v",n,e)}
  if reason,skip,e:=pendingManual(ctx,db,j,sccSource);e!=nil||!skip||reason==""{t.Fatalf("pending %s %t %v",reason,skip,e)}
