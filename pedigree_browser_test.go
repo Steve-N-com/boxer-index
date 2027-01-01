@@ -97,6 +97,12 @@ func TestPedigreeGraphBrowserRenderedUI(t *testing.T) {
 	if e!=nil||!defaultOff{t.Fatalf("path checkbox was not off by default: %v",e)}
 	checkHover(`card.dispatchEvent(new PointerEvent('pointerenter'))`,"Grandparent|Shared sire",1)
 	checkHover(`toggle.click()`,"Dam|Example Boxer|Grandparent|Shared sire",4)
+	// The shared sire has both a direct edge to the selected dog and a
+	// longer directed lineage through the dam. Both must be highlighted,
+	// but hovering the dam must not reverse direction through her sire.
+	checkHover(`document.querySelectorAll('.pedigree-node').forEach(x=>{if(x.querySelector('.pedigree-name').textContent==='Shared sire')x.dispatchEvent(new PointerEvent('pointerenter'))})`,"Dam|Example Boxer|Shared sire",3)
+	checkHover(`document.querySelectorAll('.pedigree-node').forEach(x=>{if(x.querySelector('.pedigree-name').textContent==='Dam')x.dispatchEvent(new PointerEvent('pointerenter'))})`,"Dam|Example Boxer",1)
+	checkHover(`card.dispatchEvent(new PointerEvent('pointerenter'))`,"Dam|Example Boxer|Grandparent|Shared sire",4)
 	checkHover(`card.dispatchEvent(new PointerEvent('pointerleave'))`,"Dam|Example Boxer|Grandparent|Offspring|Shared sire",5)
 	checkHover(`card.querySelector('.pedigree-name').focus()`,"Dam|Example Boxer|Grandparent|Shared sire",4)
 	checkHover(`card.querySelector('.pedigree-name').blur()`,"Dam|Example Boxer|Grandparent|Offspring|Shared sire",5)
