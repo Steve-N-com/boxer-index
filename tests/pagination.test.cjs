@@ -177,9 +177,14 @@ test('manual task list is paginated and never renders raw clipboard markup', asy
   assert.match(requested[0],/manual-queries\?page=3&page_size=25/);
   assert.match(elements.get('#view').innerHTML,/manual\/12/);
   assert.match(elements.get('#view').innerHTML,/Example &lt;Boxer&gt;/);
-  const html=run("manualPreviewHTML({profiles:[{name:'<script>bad</script>',sire:{name:'Example Father'}}],children:[]})");
-  assert.doesNotMatch(html,/<script>/);
-  assert.match(html,/&lt;script&gt;bad/);
-  assert.match(html,/Example Father/);
+  // Verify the exact escaped cell for each spelling, rather than only
+  // checking for the absence of one lowercase opening tag.
+  for(const name of ['script','SCRIPT','sCrIpT']){
+    const value='<'+name+'>bad</'+name+'>';
+    const html=run("manualPreviewHTML({profiles:[{name:"+JSON.stringify(value)+",sire:{name:'Example Father'}}],children:[]})");
+    assert.ok(html.includes('<td>&lt;'+name+'&gt;bad&lt;/'+name+'&gt;</td>'));
+    assert.doesNotMatch(html,/<script\b/i);
+    assert.match(html,/Example Father/);
+  }
   assert.equal(run("manualLink('javascript:alert(1)')"),'');
 });
