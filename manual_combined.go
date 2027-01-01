@@ -27,7 +27,8 @@ func manualCombined(task manualQuery,d Dog,ids map[string]map[string]bool,in man
  for id,known:=range ids[sccSource]{anchors[sccSource][id]=known}
  var pedErr,descErr error
  if hasPed{
-  p,e:=manualParse(task,d,ids,manualInput{URL:in.URL,Mode:"profile",Text:in.Pedigree.Text,HTML:in.Pedigree.HTML},false,maxAncestors)
+  p,e:=manualParse(task,d,ids,manualInput{URL:in.URL,Mode:"profile",ParentSex:in.ParentSex,Text:in.Pedigree.Text,HTML:in.Pedigree.HTML},false,maxAncestors)
+  if errors.Is(e,errManualSexConflict){return out,e}
   if e!=nil{pedErr=e}else{
   out.Profiles,out.Ancestors,out.Warnings=p.Profiles,p.Ancestors,p.Warnings
   rec:=p.Profiles[0]
@@ -39,7 +40,8 @@ func manualCombined(task manualQuery,d Dog,ids map[string]map[string]bool,in man
   }
  }
  if hasDesc{
-  p,e:=manualParse(task,enriched,anchors,manualInput{URL:in.URL,Mode:"offspring",Text:in.Descendants.Text,HTML:in.Descendants.HTML},allowChildren,0)
+  p,e:=manualParse(task,enriched,anchors,manualInput{URL:in.URL,Mode:"offspring",ParentSex:in.ParentSex,Text:in.Descendants.Text,HTML:in.Descendants.HTML},allowChildren,0)
+  if errors.Is(e,errManualSexConflict){return out,e}
   if e!=nil{descErr=e}else{
   if len(out.Profiles)==0{out.Profiles=p.Profiles}else if len(p.Profiles)>0{
    // Do not discard contradictory summaries just because they share a URL.
@@ -79,7 +81,7 @@ func manualCombined(task manualQuery,d Dog,ids map[string]map[string]bool,in man
  if pedErr!=nil{out.SkippedSections=append(out.SkippedSections,"pedigree");out.Warnings=append(out.Warnings,fmt.Sprintf("Pedigree skipped: %v Correct this field and try again; verified descendants can still be saved.",pedErr))}
  if descErr!=nil{out.SkippedSections=append(out.SkippedSections,"descendants");out.Warnings=append(out.Warnings,fmt.Sprintf("Descendants skipped: %v Correct this field and try again; verified pedigree data can still be saved.",descErr))}
  if len(out.Profiles)+len(out.Children)+len(out.Ancestors)>1000{return out,errors.New("Too many matching records; paste fewer pages at a time.")}
- out.Token=fmt.Sprintf("%x",sha256.Sum256(jsonBytes([]any{task.ID,task.JobID,task.Source,task.Direction,d,out,in.Mode,hasPed,hasDesc,allowChildren,maxAncestors,in.Finish})))
+ out.Token=fmt.Sprintf("%x",sha256.Sum256(jsonBytes([]any{task.ID,task.JobID,task.Source,task.Direction,d,out,in.Mode,in.ParentSex,hasPed,hasDesc,allowChildren,maxAncestors,in.Finish})))
  return out,nil
 }
 

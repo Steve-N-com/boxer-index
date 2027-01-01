@@ -108,7 +108,7 @@ func manualSCCCards(text string,parent Record)([]Sourced,[]string,error) {
   dateCounts[ref.DOB]++
  }
  if len(cards)==0{return nil,nil,nil}
- if parent.Sex!="M"&&parent.Sex!="F"{return nil,nil,errors.New("The selected parent's sex is unknown. Set or verify its sex before importing offspring.")}
+ if parent.Sex!="M"&&parent.Sex!="F"{return nil,nil,errors.New("The selected dog's sex is missing from the copied page and database. Select Male (sire) or Female (dam) in the manual import form, then preview again.")}
  if advertised>0&&len(cards)>advertised{return nil,nil,errors.New("More copied puppies than the advertised descendant count.")}
  if advertised>len(cards){warnings=append(warnings,fmt.Sprintf("This paste contains %d of %d advertised puppies. Copy the remaining pages before completing the task.",len(cards),advertised))}
  litters,e:=sccClipboardLitters(lines[end:])
