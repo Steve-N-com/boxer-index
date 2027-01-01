@@ -33,6 +33,7 @@ type manualQuery struct {
  Direction string `json:"direction"`
  Directions []string `json:"directions,omitempty"`
  NeededDirections []string `json:"needed_directions,omitempty"`
+ NeededReason string `json:"needed_reason,omitempty"`
  TaskCount int `json:"task_count,omitempty"`
  CoveredCount int `json:"covered_count,omitempty"`
  Coverage string `json:"coverage,omitempty"`
@@ -130,7 +131,8 @@ func (a App) manualList(w http.ResponseWriter,r *http.Request){
  ctx:=r.Context()
  tx,e:=a.DB.BeginTx(ctx,&sql.TxOptions{Isolation:sql.LevelRepeatableRead,ReadOnly:true});if e!=nil{a.fail(w,e);return};defer tx.Rollback()
  // Apply coverage before pagination and grouping. Groups with at least
- // one uncovered request remain visible, including their covered members.
+ // one uncovered request remain visible. Retain covered members in the
+ // internal group so optional imports and all original indexing scopes survive.
  includeCovered:=r.URL.Query().Get("include_covered")=="true"
  var total int64
  if e=tx.QueryRowContext(ctx,"SELECT count(DISTINCT (dog_id,source)) FROM manual_query_coverage WHERE state='pending' AND ($1 OR coverage='')",includeCovered).Scan(&total);e!=nil{a.fail(w,e);return}
@@ -502,9 +504,17 @@ func (a App) manualSubmit(w http.ResponseWriter,r *http.Request){
   if manualGroupCompleted(member,in,preview){state="done"}else{finished=false}
   if _,e=tx.ExecContext(ctx,"UPDATE manual_queries SET state=$2,links=$3::jsonb,updated_at=now() WHERE id=$1 AND state='pending'",member.ID,state,string(jsonBytes(links)));e!=nil{a.fail(w,e);return}
  }
+ // Finish the actionable work without deleting or closing unsupplied,
+ // already-covered requests. They can still be opened explicitly later,
+ // or reappear if coverage changes.
+ actionableFinished:=false
+ if in.Finish&&len(preview.SkippedSections)==0{
+  e=tx.QueryRowContext(ctx,"SELECT NOT EXISTS(SELECT 1 FROM manual_query_coverage WHERE dog_id=$1 AND source=$2 AND state='pending' AND coverage='')",task.DogID,task.Source).Scan(&actionableFinished)
+  if e!=nil{a.fail(w,e);return}
+ }
  if e=tx.Commit();e!=nil{a.fail(w,e);return}
  logger(ctx).Info("manual query evidence saved","manual_id",id,"source",task.Source,"records",saved,"review",review,"finished",finished)
- writeJSON(w,200,map[string]any{"saved":saved,"review":review,"finished":finished,"skipped_sections":preview.SkippedSections})
+ writeJSON(w,200,map[string]any{"saved":saved,"review":review,"finished":finished,"actionable_finished":actionableFinished,"skipped_sections":preview.SkippedSections})
 }
 func (a App) manualDismiss(w http.ResponseWriter,r *http.Request){
  id,ok:=pathID(w,r);if !ok{return}

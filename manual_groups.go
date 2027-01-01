@@ -15,15 +15,19 @@ type manualScope struct {
 
 func manualGroupSummary(members []manualQuery) manualQuery {
  first:=members[0]
+ // Open a request that actually needs work when the group also contains
+ // covered requests. Preserve every original row for optional imports.
+ for _,m:=range members{if m.Coverage==""{first=m;break}}
  first.TaskCount=len(members)
  first.CoveredCount=0
  first.Coverage=""
  first.Directions=nil
  first.NeededDirections=nil
+ first.NeededReason=""
  first.Links=nil
- var reasons,coverageReasons []string
+ var reasons,neededReasons,coverageReasons []string
  seenCoverage,needed:=map[string]bool{},map[string]bool{}
- dirs,links,seenReasons:=map[string]bool{},map[string]bool{},map[string]bool{}
+ dirs,links,seenReasons,seenNeededReasons:=map[string]bool{},map[string]bool{},map[string]bool{},map[string]bool{}
  for _,m:=range members{
   if m.Coverage!=""{
    first.CoveredCount++
@@ -31,10 +35,12 @@ func manualGroupSummary(members []manualQuery) manualQuery {
   }else if !needed[m.Direction]{needed[m.Direction]=true;first.NeededDirections=append(first.NeededDirections,m.Direction)}
   if !dirs[m.Direction]{dirs[m.Direction]=true;first.Directions=append(first.Directions,m.Direction)}
   if m.Reason!=""&&!seenReasons[m.Reason]{seenReasons[m.Reason]=true;reasons=append(reasons,m.Reason)}
+  if m.Coverage==""&&m.Reason!=""&&!seenNeededReasons[m.Reason]{seenNeededReasons[m.Reason]=true;neededReasons=append(neededReasons,m.Reason)}
   for _,link:=range m.Links{if !links[link]{links[link]=true;first.Links=append(first.Links,link)}}
   if m.Updated.Before(first.Updated){first.Updated=m.Updated}
  }
  first.Reason=strings.Join(reasons,"; ")
+ first.NeededReason=strings.Join(neededReasons,"; ")
  if first.CoveredCount==first.TaskCount{first.Coverage=strings.Join(coverageReasons," ")}
  // Prefer an actual LOF Select dog profile over a search page.
  if first.Source==sccSource{
