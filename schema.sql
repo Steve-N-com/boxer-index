@@ -165,12 +165,15 @@ CREATE INDEX IF NOT EXISTS conflicts_unresolved_dog ON conflicts(dog_id) WHERE N
 CREATE OR REPLACE VIEW manual_query_coverage AS
  SELECT m.*,
  CASE
-  -- Keep requests visible if conflicting evidence still needs review.
-  WHEN EXISTS(SELECT 1 FROM conflicts c WHERE c.dog_id=m.dog_id AND NOT c.resolved) THEN ''
   -- Every ancestor job needs only that dog's direct parents. Deeper
-  -- generations have their own jobs and can remain actionable.
+  -- generations have their own jobs. Known parents cover this job even
+  -- when evidence disagrees: parent and other field conflicts belong in
+  -- Review conflicts, not duplicate manual ancestor requests.
   WHEN m.direction IN ('up','up-offspring') AND d.sire_id IS NOT NULL AND d.dam_id IS NOT NULL
    THEN 'Both parents are already indexed.'
+  -- For profile-only or generation-boundary jobs, unresolved identity
+  -- evidence can still require additional manual verification.
+  WHEN EXISTS(SELECT 1 FROM conflicts c WHERE c.dog_id=m.dog_id AND NOT c.resolved) THEN ''
   -- At generation boundaries (or a profile-only job), no further
   -- relationships were requested. Require sufficient indexed identity.
   WHEN (m.direction='self'

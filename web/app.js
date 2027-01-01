@@ -87,20 +87,35 @@ function manualLink(url){
  try{const u=new URL(url);if(u.protocol!=='https:'||u.username||u.password)return '';return '<a class="link" href="'+esc(u.href)+'" target="_blank" rel="noopener noreferrer">'+esc(u.href)+'</a>'}catch{return ''}
 }
 const manualDirectionNames={up:'Ancestors',down:'Offspring',self:'Dog only','up-offspring':'Offspring ancestors'};
-function manualDirections(t){
- return (t.directions?.length?t.directions:[t.direction]).map(d=>manualDirectionNames[d]||d).filter(Boolean).join(' · ');
+function manualNeededDirections(t){
+ return t.needed_directions?.length?t.needed_directions:t.coverage?[]:t.directions?.length?t.directions:[t.direction];
 }
-function manualGroupLabel(t){
- const directions=manualDirections(t);
- const needed=(t.needed_directions||[]).map(d=>manualDirectionNames[d]||d).join(' · ');
- return directions+(Number(t.task_count)>1?' · '+Number(t.task_count)+' combined indexing requests':'')+(Number(t.covered_count)>0?' · '+Number(t.covered_count)+' already covered'+(needed?' · Still needed: '+needed:''):'');
+function manualDirections(t,includeCovered=false){
+ const directions=includeCovered||t.coverage?(t.directions?.length?t.directions:[t.direction]):manualNeededDirections(t);
+ return directions.map(d=>manualDirectionNames[d]||d).filter(Boolean).join(' · ');
 }
-function manualCard(t){
- return '<article class="conflict"><div class="panel-title"><h3>'+dogLink(t.dog_id,t.name)+'</h3>'+pill(t.state)+'</div><p><strong>'+esc(manualNames[t.source]||t.source)+'</strong> · '+esc(manualGroupLabel(t))+'</p><p class="help">'+esc(t.reason)+'</p>'+(t.coverage?'<p class="help"><strong>Already covered:</strong> '+esc(t.coverage)+'</p>':'')+'<div class="actions"><a class="primary" href="#manual/'+Number(t.id)+'">Open manual query</a><button type="button" class="secondary" data-manual-dismiss="'+Number(t.id)+'">Dismiss</button></div></article>';
+function manualGroupLabel(t,includeCovered=false){
+ const covered=Number(t.covered_count||0),total=Number(t.task_count||1);
+ const mixed=covered>0&&!t.coverage;
+ const directions=manualDirections(t,includeCovered);
+ const count=includeCovered||t.coverage?total:total-covered;
+ const needed=manualNeededDirections(t).map(d=>manualDirectionNames[d]||d).filter(Boolean).join(' · ');
+ return (!includeCovered&&mixed?'Still needed: ':'')+directions+(count>1?' · '+count+' combined indexing requests':'')+(includeCovered&&mixed?' · '+covered+' already covered · Still needed: '+needed:'');
+}
+function manualTaskReason(t,includeCovered=false){
+ return !includeCovered&&t.covered_count&&!t.coverage?(t.needed_reason||''):t.reason;
+}
+function manualCard(t,includeCovered=false){
+ const reason=manualTaskReason(t,includeCovered);
+ return '<article class="conflict"><div class="panel-title"><h3>'+dogLink(t.dog_id,t.name)+'</h3>'+pill(t.state)+'</div><p><strong>'+esc(manualNames[t.source]||t.source)+'</strong> · '+esc(manualGroupLabel(t,includeCovered))+'</p>'+(reason?'<p class="help">'+esc(reason)+'</p>':'')+(t.coverage?'<p class="help"><strong>Already covered:</strong> '+esc(t.coverage)+'</p>':'')+'<div class="actions"><a class="primary" href="#manual/'+Number(t.id)+'">Open manual query</a><button type="button" class="secondary" data-manual-dismiss="'+Number(t.id)+'">Dismiss</button></div></article>';
 }
 function manualDetailPage(data){
  const t=data.task,d=data.dog,standalone=!!data.standalone;
  const first=(t.links||[])[0]||'';
+ const needed=standalone?[]:manualNeededDirections(t);
+ const needsDown=needed.includes('down'),needsPedigree=needed.some(d=>['up','up-offspring','self'].includes(d));
+ const onlyDown=needsDown&&!needsPedigree,onlyPedigree=needsPedigree&&!needsDown;
+ const reason=manualTaskReason(t);
  const scc=t.source==='centrale-canine';
  const direct=first.includes('/chien/')||first.includes('/chien-ws/');
  const linkList=(t.links||[]).map(u=>'<li>'+manualLink(u)+'</li>').join('');
@@ -110,16 +125,16 @@ function manualDetailPage(data){
  const field=(id,label,required)=>'<div class="field"><label for="'+id+'">'+label+'</label><textarea id="'+id+'" rows="12" maxlength="2097152"'+(required?' required':'')+' placeholder="Paste here using Ctrl+V or Cmd+V"></textarea></div>';
  return pageHead(standalone?'Add manual query data':'Manual query',manualNames[t.source]||t.source,back)+
  '<div class="panel"><div class="panel-title"><h2>'+dogLink(d.id,d.name)+'</h2>'+(standalone?'':pill(t.state))+'</div><p>'+esc([reg,d.dob,d.sex==='M'?'Male':d.sex==='F'?'Female':''].filter(Boolean).join(' · ')||'No registration or birth date known')+'</p>'+
- (standalone?'<p class="help">Import only the pages you provide. This does not start or change automatic indexing.</p>':'<p><strong>'+esc(manualGroupLabel(t))+'</strong></p><p class="help">'+esc(t.reason)+'</p>'+(t.coverage?'<p class="help"><strong>Already covered:</strong> '+esc(t.coverage)+'</p>':''))+ 
+ (standalone?'<p class="help">Import only the pages you provide. This does not start or change automatic indexing.</p>':'<p><strong>'+esc(manualGroupLabel(t))+'</strong></p>'+(reason?'<p class="help">'+esc(reason)+'</p>':'')+(t.coverage?'<p class="help"><strong>Already covered:</strong> '+esc(t.coverage)+'</p>':''))+ 
  '<div class="actions"><button type="button" class="secondary" data-copy-query="'+esc(d.name)+'">Copy name</button>'+((d.registrations||[]).filter(r=>r.registry.toLowerCase()==='lof').map(r=>'<button type="button" class="secondary" data-copy-query="'+esc(r.registration)+'">Copy LOF</button>').join(''))+'</div><ol><li>Open the registry in your own browser and find the selected dog. Only use pages you are authorised to access.</li><li>'+
- (scc?'Copy the entire Pedigree page and the Descendance page (Ctrl+A, Ctrl+C). Paste them into their separate fields below. Either field may be left blank. Copy additional descendants pages separately.':'Copy the relevant listing or exhibition catalogue, including its labels and headings.')+'</li><li>Paste the page URL and preview the extracted records. Do not copy passwords, CAPTCHA answers or private contact information.</li></ol><ul>'+linkList+'</ul></div>'+
+ (scc?(onlyDown?'Only the Descendance page is needed for this query. Copy the entire page (Ctrl+A, Ctrl+C) into the Descendants field. The Pedigree field is optional. Copy additional descendants pages separately.':onlyPedigree?'Only the Pedigree page is needed for this query. Copy the entire page (Ctrl+A, Ctrl+C) into the Pedigree field. The Descendants field is optional.':'Copy the entire Pedigree page and the Descendance page (Ctrl+A, Ctrl+C). Paste them into their separate fields below. Either field may be left blank. Copy additional descendants pages separately.'):'Copy the relevant listing or exhibition catalogue, including its labels and headings.')+'</li><li>Paste the page URL and preview the extracted records. Do not copy passwords, CAPTCHA answers or private contact information.</li></ol><ul>'+linkList+'</ul></div>'+
  (t.state!=='pending'?empty('This task is no longer pending.'):'<div class="panel"><form id="manual-paste-form" class="form-section">'+sources+
  '<div class="field"><label for="manual-url">Actual page URL</label><input id="manual-url" type="url" required maxlength="1000" value="'+esc(scc&&!direct?'':first)+'" placeholder="https://…"></div>'+
  (scc&&d.sex!=='M'&&d.sex!=='F'?'<div class="field"><label for="manual-parent-sex">Selected dog’s sex</label><select id="manual-parent-sex"><option value="">Automatic (use verified profile)</option><option value="M">Male (sire)</option><option value="F">Female (dam)</option></select><p class="help">If the copied page omits the sex icon, select the verified sex to attach offspring to the correct parent.</p></div>':'')+
- (scc?field('manual-pedigree','Pedigree page',false)+field('manual-descendants','Descendants page',false):field('manual-content','Copy and paste visible page content',true))+
+ (scc?field('manual-pedigree','Pedigree page'+(onlyDown?' (optional)':''),false)+field('manual-descendants','Descendants page'+(onlyPedigree?' (optional)':''),false):field('manual-content','Copy and paste visible page content',true))+
  '<p class="help">Rich clipboard tables are interpreted when available. The original pasted content is not stored. Only supported pedigree facts are extracted.'+(scc&&!standalone?' One paste serves all matching indexing requests. Follow-up jobs retain their individual generation limits.':'')+'</p>'+
  '<label class="check"><input id="manual-permission" type="checkbox" required> I have permission to use this data and have checked that the page belongs to the correct dog.</label>'+(scc?'<p class="help">For foreign dogs without a published LOF number or matching birth date, this confirmation permits an exact-name profile match. Check the URL and pedigree carefully.</p>':'')+
- '<label class="check"><input id="manual-finish" type="checkbox" '+(standalone||!scc&&!(t.directions||[t.direction]).includes('down')?'checked':'')+'> '+(standalone?'Return to the dog after saving (leave unchecked to paste another page)':'Complete the supplied sections after saving (leave unchecked to paste another page)')+'</label>'+
+ '<label class="check"><input id="manual-finish" type="checkbox" '+(standalone||!scc&&!needsDown?'checked':'')+'> '+(standalone?'Return to the dog after saving (leave unchecked to paste another page)':'Complete the supplied sections after saving (leave unchecked to paste another page)')+'</label>'+
  '<div class="actions"><button class="primary" type="submit">Preview extracted records</button>'+(standalone?'':'<button type="button" class="secondary" data-manual-dismiss="'+Number(t.id)+'">Dismiss task</button>')+'</div><div id="manual-preview"></div></form></div>');
 }
 function manualPreviewHTML(preview){
@@ -173,7 +188,7 @@ function mountManual(data){
    $('#manual-confirm').onclick=async()=>{
     if(!payload||!token||!form.reportValidity())return;
     const save=$('#manual-confirm');save.disabled=true;
-    try{const result=await api(endpoint,{...payload,token});const skipped=result.skipped_sections||[];notice(result.saved+' records saved; '+result.review+' sent to conflict review.'+(skipped.length?' Skipped fields were retained; correct them and preview again.':''));if(skipped.length){for(const id of fields){if(!skipped.includes(id.replace('manual-',''))){$('#'+id).value='';rich.delete(id)}}reset();return}if(result.finished)location.hash=standalone?'#dog/'+Number(data.dog.id):'#manual';else{for(const id of fields)$('#'+id).value='';rich.clear();reset();await render()}}catch(e){notice(e.message,true);save.disabled=false}
+    try{const result=await api(endpoint,{...payload,token});const skipped=result.skipped_sections||[];notice(result.saved+' records saved; '+result.review+' sent to conflict review.'+(skipped.length?' Skipped fields were retained; correct them and preview again.':''));if(skipped.length){for(const id of fields){if(!skipped.includes(id.replace('manual-',''))){$('#'+id).value='';rich.delete(id)}}reset();return}if(result.finished||!standalone&&!manualList.includeCovered&&result.actionable_finished)location.hash=standalone?'#dog/'+Number(data.dog.id):'#manual';else{for(const id of fields)$('#'+id).value='';rich.clear();reset();await render()}}catch(e){notice(e.message,true);save.disabled=false}
    };
   }catch(e){if(current===revision)notice(e.message,true)}finally{button.disabled=false}
  };
@@ -317,7 +332,7 @@ async function render(){
   }else if(page==='manual'){
    const id=Number(hash.split('/')[1]);
    if(id){manualData=await api('manual-queries/'+id);if(token!==viewToken)return;html=manualDetailPage(manualData)}
-   else{const tasks=await api('manual-queries?'+pageQuery(manualList)+(manualList.includeCovered?'&include_covered=true':''));if(token!==viewToken)return;manualList.page=tasks.page;html=pageHead('Manual queries','Complete failed lookups where additional pedigree or offspring evidence may be needed. Requests for the same dog and registry are combined.','<button type="button" class="secondary" id="manual-refresh">↻ Refresh</button>')+'<div class="panel"><div class="field"><label class="check"><input type="checkbox" id="manual-include-covered" '+(manualList.includeCovered?'checked':'')+'> Show already covered queries</label><p class="help">Requests with both parents already indexed or enough profile identity at a generation limit are hidden by default. Offspring searches remain visible when more children could exist. Unresolved conflicts remain visible.</p></div>'+(tasks.items.length?tasks.items.map(manualCard).join(''):empty(manualList.includeCovered?'No pending manual queries.':'No manual queries requiring additional data.'))+pagination(tasks,'manual')+'</div>'}
+   else{const tasks=await api('manual-queries?'+pageQuery(manualList)+(manualList.includeCovered?'&include_covered=true':''));if(token!==viewToken)return;manualList.page=tasks.page;html=pageHead('Manual queries','Complete failed lookups where additional pedigree or offspring evidence may be needed. Requests for the same dog and registry are combined.','<button type="button" class="secondary" id="manual-refresh">↻ Refresh</button>')+'<div class="panel"><div class="field"><label class="check"><input type="checkbox" id="manual-include-covered" '+(manualList.includeCovered?'checked':'')+'> Show already covered queries</label><p class="help">Ancestor requests with both parents already indexed are hidden by default, even when the dog has conflicts. Review those disagreements on Review conflicts. Profile-only requests at a generation limit may remain visible if identity evidence is incomplete or conflicting. Offspring searches remain visible when more children could exist.</p></div>'+(tasks.items.length?tasks.items.map(t=>manualCard(t,manualList.includeCovered)).join(''):empty(manualList.includeCovered?'No pending manual queries.':'No manual queries requiring additional data.'))+pagination(tasks,'manual')+'</div>'}
   }else if(page==='review'){
    const state=reviewFilters(location.hash);
    const result=await api('conflicts?'+reviewQuery(state));if(token!==viewToken)return;

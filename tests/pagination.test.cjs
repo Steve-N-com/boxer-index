@@ -473,3 +473,20 @@ test('a type that has no outstanding conflicts stays selected until cleared',()=
   assert.match(html,/value="conflicting dam" selected/);
   assert.match(html,/value="conflicting sire"/);
 });
+
+test('mixed manual groups display only actionable directions and reasons by default',()=>{
+ const {run}=fixture(()=>{throw Error('unexpected network request')},'#manual');
+ const task={id:2,dog_id:8,name:'Test Boxer',source:'centrale-canine',state:'pending',direction:'down',directions:['up-offspring','down'],needed_directions:['down'],task_count:2,covered_count:1,reason:'Ancestor failure; Offspring failure',needed_reason:'Offspring failure'};
+ const normal=run(`manualCard(${JSON.stringify(task)})`);
+ assert.match(normal,/Still needed: Offspring/);
+ assert.match(normal,/Offspring failure/);
+ assert.doesNotMatch(normal,/Offspring ancestors|Ancestor failure|2 combined indexing requests/);
+ const including=run(`manualCard(${JSON.stringify(task)},true)`);
+ assert.match(including,/Offspring ancestors/);
+ assert.match(including,/1 already covered/);
+ const detail=run(`manualDetailPage({task:${JSON.stringify(task)},dog:{id:8,name:'Test Boxer',sex:'M',registrations:[]}})`);
+ assert.match(detail,/Only the Descendance page is needed/);
+ assert.match(detail,/Pedigree page \(optional\)/);
+ assert.match(detail,/id="manual-descendants"/);
+ assert.doesNotMatch(detail,/Offspring ancestors|Ancestor failure/);
+});
