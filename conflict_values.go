@@ -103,7 +103,7 @@ func reviewValueOptions(ctx context.Context,q querier,c reviewItem,d,parent Dog)
     if ref.Sex!=""&&((c.Field=="sire"&&ref.Sex!="M")||(c.Field=="dam"&&ref.Sex!="F"))||
      owners[d.ID]||other!=nil&&owners[*other]||ref.DOB!=""&&d.DOB!=""&&ref.DOB>=d.DOB{o.verified=false}
    }else{
-    o.Current=equivalentValue(c.Field,c.currentKey,value)
+    o.Current=equivalentReviewValue(c.Field,c.ref.Registry,c.currentKey,value)
     if c.Field=="registration"{
      var linked bool
      e=q.QueryRowContext(ctx,"SELECT EXISTS(SELECT 1 FROM observations WHERE source=$1 AND source_id=$2 AND dog_id=$3)",r.source,r.sid,d.ID).Scan(&linked)
@@ -151,8 +151,8 @@ func applyValueChoice(ctx context.Context,tx *sql.Tx,c reviewItem,option int)err
   id:=parentID(d,c.Field);if id==nil{return errReviewInvalid};accepted=fmt.Sprint(*id)
  }
  reject:=func(value string)error{
-  if value==""||equivalentValue(c.Field,accepted,value){return nil}
-  _,e:=tx.ExecContext(ctx,"INSERT INTO conflict_value_decisions(dog_id,field,accepted,rejected) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",c.DogID,decisionField(c.Field,c.ref),decisionValue(c.Field,accepted),decisionValue(c.Field,value))
+  if value==""||equivalentReviewValue(c.Field,c.ref.Registry,accepted,value){return nil}
+  _,e:=tx.ExecContext(ctx,"INSERT INTO conflict_value_decisions(dog_id,field,accepted,rejected) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",c.DogID,decisionField(c.Field,c.ref),decisionValue(c.Field,accepted,c.ref),decisionValue(c.Field,value,c.ref))
   return e
  }
  if e:=reject(c.currentKey);e!=nil{return e}
