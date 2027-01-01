@@ -81,3 +81,65 @@ func TestManualGroupSharedEvidence(t *testing.T){
   })
  }
 }
+
+func TestManualCoverageIntegration(t *testing.T){
+ db:=testDB(t)
+ if _,e:=db.Exec(`INSERT INTO dogs(id,name,norm,dob,sex) VALUES
+ (1,'Complete Parents','completeparents','2021-01-01','M'),
+ (2,'Missing Dam','missingdam',NULL,'M'),
+ (3,'Sire','sire',NULL,'M'),(4,'Dam','dam',NULL,'F'),
+ (5,'Boundary Profile','boundaryprofile','2020-01-01','F'),
+ (6,'Conflicting Parents','conflictingparents',NULL,'M'),
+ (7,'Known Child','knownchild',NULL,'F'),(8,'Unidentified','unidentified',NULL,'');
+ UPDATE dogs SET sire_id=3,dam_id=4 WHERE id IN (1,6);
+ UPDATE dogs SET sire_id=3 WHERE id=2;
+ UPDATE dogs SET sire_id=1 WHERE id=7;
+ INSERT INTO registrations(registry,number,dog_id) VALUES('nhsb','12345',5);
+ INSERT INTO roots(dog_id,run,ancestors,ancestor_limit,offspring,offspring_limit) VALUES(1,1,true,2,true,2);
+ INSERT INTO conflicts(dog_id,source,source_id,reason,payload) VALUES(6,'other','conflicting-parent','conflicting sire','{}');
+ INSERT INTO manual_queries(id,root_id,dog_id,job_id,run,depth,direction,source,reason) VALUES
+ (1,1,1,1,1,0,'up','centrale-canine','blocked'),
+ (2,1,1,2,1,0,'up','afboxer','blocked'),
+ (3,1,2,3,1,1,'up','centrale-canine','blocked'),
+ (4,1,5,4,1,2,'up','centrale-canine','blocked'),
+ (5,1,6,5,1,1,'up','centrale-canine','blocked'),
+ (6,1,8,6,1,0,'self','centrale-canine','blocked'),
+ (7,1,1,7,1,0,'down','centrale-canine','blocked'),
+ (8,1,5,8,1,2,'down','afboxer','blocked');`);e!=nil{t.Fatal(e)}
+ a:=App{DB:db}
+ list:=func(query string,wantTotal,wantItems int)[]manualQuery{
+  t.Helper()
+  req:=httptest.NewRequest("GET","/api/manual-queries?"+query,nil);w:=httptest.NewRecorder();a.manualList(w,req)
+  var page struct{Items []manualQuery `json:"items"`;Total int `json:"total"`}
+  if e:=json.Unmarshal(w.Body.Bytes(),&page);e!=nil||w.Code!=200||page.Total!=wantTotal||len(page.Items)!=wantItems{t.Fatalf("list %d %s %v",w.Code,w.Body.String(),e)}
+  return page.Items
+ }
+ byKey:=func(items []manualQuery)map[string]manualQuery{
+  result:=map[string]manualQuery{}
+  for _,item:=range items{result[strconv.FormatInt(item.DogID,10)+":"+item.Source]=item}
+  return result
+ }
+ status:=func(want int){
+  t.Helper()
+  req:=httptest.NewRequest("GET","/api/status",nil);w:=httptest.NewRecorder();a.status(w,req)
+  var data struct{Manual int `json:"manual_queries"`}
+  if e:=json.Unmarshal(w.Body.Bytes(),&data);e!=nil||w.Code!=200||data.Manual!=want{t.Fatalf("status %d %s %v",w.Code,w.Body.String(),e)}
+ }
+ items:=byKey(list("page=1&page_size=25",4,4))
+ if mixed:=items["1:centrale-canine"];mixed.TaskCount!=2||mixed.CoveredCount!=1||mixed.Coverage!=""||strings.Join(mixed.NeededDirections,",")!="down"{t.Fatalf("mixed group %+v",mixed)}
+ for _,key:=range []string{"2:centrale-canine","6:centrale-canine","8:centrale-canine"}{if items[key].ID==0||items[key].CoveredCount!=0{t.Fatalf("missing actionable group %s: %+v",key,items[key])}}
+ status(4)
+ list("page=2&page_size=2",4,2)
+ all:=byKey(list("page=1&page_size=25&include_covered=true",7,7))
+ for _,key:=range []string{"1:afboxer","5:centrale-canine","5:afboxer"}{if all[key].Coverage==""||all[key].CoveredCount!=1{t.Fatalf("covered group %s: %+v",key,all[key])}}
+ // Visibility changes automatically when an indexed parent is removed or
+ // supplied by another source. No pending task is deleted or marked done.
+ if _,e:=db.Exec("UPDATE dogs SET dam_id=NULL WHERE id=1");e!=nil{t.Fatal(e)}
+ items=byKey(list("page=1&page_size=25",5,5))
+ if items["1:afboxer"].ID==0||items["1:centrale-canine"].CoveredCount!=0{t.Fatalf("covered requests did not reappear %+v",items)}
+ if _,e:=db.Exec("UPDATE dogs SET dam_id=4 WHERE id=2;UPDATE conflicts SET resolved=true WHERE dog_id=6");e!=nil{t.Fatal(e)}
+ list("page=1&page_size=25",3,3)
+ status(3)
+ var n int
+ if e:=db.QueryRow("SELECT count(*) FROM manual_queries WHERE state='pending'").Scan(&n);e!=nil||n!=8{t.Fatalf("pending tasks removed %d %v",n,e)}
+}

@@ -148,3 +148,33 @@ CREATE TABLE IF NOT EXISTS manual_queries (
 CREATE INDEX IF NOT EXISTS manual_queries_pending ON manual_queries(state,updated_at,id);
 
 CREATE INDEX IF NOT EXISTS manual_queries_pending_dog_source ON manual_queries(dog_id,source,id) WHERE state='pending';
+
+-- Coverage is computed from the current canonical pedigree, not from stale
+-- per-source failure messages. Keep pending tasks intact so additional
+-- evidence can be requested and hidden tasks can reappear when data changes.
+CREATE INDEX IF NOT EXISTS registrations_dog ON registrations(dog_id);
+CREATE INDEX IF NOT EXISTS observations_dog ON observations(dog_id);
+CREATE INDEX IF NOT EXISTS conflicts_unresolved_dog ON conflicts(dog_id) WHERE NOT resolved;
+
+CREATE OR REPLACE VIEW manual_query_coverage AS
+ SELECT m.*,
+ CASE
+  -- Keep requests visible if conflicting evidence still needs review.
+  WHEN EXISTS(SELECT 1 FROM conflicts c WHERE c.dog_id=m.dog_id AND NOT c.resolved) THEN ''
+  -- Every ancestor job needs only that dog's direct parents. Deeper
+  -- generations have their own jobs and can remain actionable.
+  WHEN m.direction IN ('up','up-offspring') AND d.sire_id IS NOT NULL AND d.dam_id IS NOT NULL
+   THEN 'Both parents are already indexed.'
+  -- At generation boundaries (or a profile-only job), no further
+  -- relationships were requested. Require sufficient indexed identity.
+  WHEN (m.direction='self'
+    OR (m.direction IN ('up','up-offspring') AND r.ancestor_limit>0 AND m.depth>=r.ancestor_limit)
+    OR (m.direction='down' AND r.offspring_limit>0 AND m.depth>=r.offspring_limit))
+   AND d.dob IS NOT NULL AND d.sex<>''
+   AND (EXISTS(SELECT 1 FROM registrations reg WHERE reg.dog_id=d.id)
+     OR EXISTS(SELECT 1 FROM observations o WHERE o.dog_id=d.id))
+   THEN 'Profile identity is already indexed; no further generations requested.'
+  -- A known child is not proof of a complete offspring list.
+  ELSE ''
+ END AS coverage
+ FROM manual_queries m JOIN dogs d ON d.id=m.dog_id JOIN roots r ON r.dog_id=m.root_id;
