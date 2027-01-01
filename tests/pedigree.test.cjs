@@ -79,17 +79,66 @@ test('default highlight includes only direct parents and children',()=>{
 test('ancestor path highlight includes every lineage, excluding side branches',()=>{
   const graph=layout(fixture);
   assertHighlight(graph,4,true,[1,2,3,4,5],['4>2','4>5','2>1','2>3','5>3','3>1']);
-  assertHighlight(graph,3,true,[1,3],['3>1']);
+  // A direct parent also has longer routes via its own shared relatives.
+  assertHighlight(graph,3,true,[1,2,3,4,5],['4>2','4>5','2>1','2>3','5>3','3>1']);
 });
 test('descendant path highlight includes every lineage, excluding side branches',()=>{
   const graph=layout(fixture);
   assertHighlight(graph,9,true,[1,7,8,9],['1>7','1>8','7>9','8>9']);
-  assertHighlight(graph,7,true,[1,7],['1>7']);
+  assertHighlight(graph,7,true,[1,7,8,9],['1>7','1>8','7>9','8>9']);
 });
-test('path highlight excludes connections that bypass the selected dog',()=>{
+test('all paths can go up and down across the selected generation',()=>{
   const graph=layout({...fixture,edges:[...fixture.edges,{parent_id:2,child_id:7,role:'sire'}]});
-  assertHighlight(graph,4,true,[1,2,3,4,5],['4>2','4>5','2>1','2>3','5>3','3>1']);
-  assertHighlight(graph,9,true,[1,7,8,9],['1>7','1>8','7>9','8>9']);
+  const nodes=[1,2,3,4,5,7,8,9];
+  const edges=['4>2','4>5','2>1','2>3','5>3','3>1','1>7','1>8','7>9','8>9','2>7'];
+  assertHighlight(graph,4,true,nodes,edges);
+  assertHighlight(graph,9,true,nodes,edges);
+});
+test('a cycle dangling from an articulation dog is not on any simple connecting path',()=>{
+  // The triangle 7-11-12 hangs from dog 7. Visiting it on a route
+  // from 7 to the root would require visiting dog 7 twice.
+  const graph=layout({...fixture,nodes:[...fixture.nodes,
+    {id:11,name:'Other descendant',offspring_depth:2},
+    {id:12,name:'Shared later descendant',offspring_depth:2}],
+    edges:[...fixture.edges,{parent_id:7,child_id:11,role:'sire'},
+      {parent_id:7,child_id:12,role:'sire'},{parent_id:11,child_id:12,role:'dam'}]});
+  assertHighlight(graph,7,true,[1,7,8,9],['1>7','1>8','7>9','8>9']);
+  assertHighlight(graph,11,true,[1,7,8,9,11,12],['1>7','1>8','7>9','8>9','7>11','7>12','11>12']);
+});
+test('path component algorithm matches exhaustive simple paths on small DAGs',()=>{
+  // All 1024 DAGs on five ordered vertices, including disconnected
+  // graphs, multiple cycles, articulation points and bridges.
+  const ids=[1,2,3,4,5],possible=[];
+  for(const a of ids)for(const b of ids)if(a<b)possible.push({parent_id:a,child_id:b,role:'sire'});
+  for(let mask=0;mask<2**possible.length;mask++){
+    const paths=possible.filter((_,i)=>mask&(1<<i));
+    const graph={root:{id:3},nodes:new Map(ids.map(id=>[id,{id}])),paths};
+    for(const id of ids){
+      const expectedNodes=new Set([id]),expectedEdges=new Set();
+      function walk(at,seen,connecting){
+        if(at===3){
+          for(const node of seen)expectedNodes.add(node);
+          for(const edge of connecting)expectedEdges.add(edge);
+          return;
+        }
+        for(const e of paths){
+          const next=e.parent_id===at?e.child_id:e.child_id===at?e.parent_id:null;
+          if(next!==null&&!seen.has(next))walk(next,new Set([...seen,next]),[...connecting,e]);
+        }
+      }
+      walk(id,new Set([id]),[]);
+      assertHighlight(graph,id,true,[...expectedNodes].sort((a,b)=>a-b),
+        [...expectedEdges].map(e=>e.parent_id+'>'+e.child_id));
+    }
+  }
+});
+test('all paths remain bounded for the largest supported pedigree',()=>{
+  const ids=Array.from({length:1500},(_,i)=>i+1);
+  const graph={root:{id:1},nodes:new Map(ids.map(id=>[id,{id}])),
+    paths:ids.slice(1).map(id=>({parent_id:id-1,child_id:id,role:'sire'}))};
+  const result=highlight(graph,1500,true);
+  assert.equal(result.nodes.size,1500);
+  assert.equal(result.edges.size,1499);
 });
 test('path highlight handles the selected dog, disconnected dogs and clearing',()=>{
   const graph=layout({...fixture,nodes:[...fixture.nodes,{id:11,name:'Disconnected',ancestor_depth:1}]});

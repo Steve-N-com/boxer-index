@@ -97,6 +97,11 @@ func TestPedigreeGraphBrowserRenderedUI(t *testing.T) {
 	if e!=nil||!defaultOff{t.Fatalf("path checkbox was not off by default: %v",e)}
 	checkHover(`card.dispatchEvent(new PointerEvent('pointerenter'))`,"Grandparent|Shared sire",1)
 	checkHover(`toggle.click()`,"Dam|Example Boxer|Grandparent|Shared sire",4)
+	// Hover the direct dam: the longer undirected route through her sire
+	// also connects to the selected dog, but the sire's parent is a
+	// dangling branch which must remain dimmed.
+	checkHover(`document.querySelectorAll('.pedigree-node').forEach(x=>{if(x.querySelector('.pedigree-name').textContent==='Dam')x.dispatchEvent(new PointerEvent('pointerenter'))})`,"Dam|Example Boxer|Shared sire",3)
+	checkHover(`card.dispatchEvent(new PointerEvent('pointerenter'))`,"Dam|Example Boxer|Grandparent|Shared sire",4)
 	checkHover(`card.dispatchEvent(new PointerEvent('pointerleave'))`,"Dam|Example Boxer|Grandparent|Offspring|Shared sire",5)
 	checkHover(`card.querySelector('.pedigree-name').focus()`,"Dam|Example Boxer|Grandparent|Shared sire",4)
 	checkHover(`card.querySelector('.pedigree-name').blur()`,"Dam|Example Boxer|Grandparent|Offspring|Shared sire",5)
