@@ -22,9 +22,24 @@ func reviewIdentityCompatible(ctx context.Context,q querier,d Dog,r Ref)(bool,er
  return !invalid,e
 }
 
+// Explain identity differences independently of whether a separate dog can
+// be created. A human must understand why the Merge action is unavailable.
+func identityDifference(d Dog,r Ref)string{
+ if d.DOB!=""&&r.DOB!=""&&d.DOB!=r.DOB{return fmt.Sprintf("Date of birth differs: indexed %s; reported %s.",d.DOB,r.DOB)}
+ if d.Sex!=""&&r.Sex!=""&&d.Sex!=r.Sex{return fmt.Sprintf("Sex differs: indexed %s; reported %s.",d.Sex,r.Sex)}
+ for _,reg:=range d.Registrations{
+  if normalize(reg.Registry)==normalize(r.Registry)&&reg.NumberDifferent(r){
+   return fmt.Sprintf("Registration in %s differs: indexed %s; reported %s.",reg.Registry,reg.Registration,r.Registration)
+  }
+ }
+ return ""
+}
+
 func identityCandidate(ctx context.Context,q querier,d Dog,s Sourced,index int)(reviewEvidence,error){
  v:=reviewEvidence{Source:s.Source,SourceID:s.Record.ID,URL:safeSourceURL(s.Record.URL),Files:s.Filenames,Value:describeRef(s.Record.Ref),Candidate:index}
- if s.Source==""||validateRecord(s.Record)!=nil{v.Blocked="This candidate has no valid independent source identity.";return v,nil}
+ block:=func(reason string)(reviewEvidence,error){v.Blocked=reason;v.MergeBlocked=reason;return v,nil}
+ if s.Source==""{return block("This candidate has no independent source identity.")}
+ if err:=validateRecord(s.Record);err!=nil{return block("Invalid candidate record: "+err.Error())}
  var refRaw []byte
  var saved Ref
  var decision string
@@ -36,23 +51,39 @@ func identityCandidate(ctx context.Context,q querier,d Dog,s Sourced,index int)(
   return v,nil
  }
  owners,e:=identityOwners(ctx,q,s.Source,s.Record.Ref);if e!=nil{return v,e}
- if len(owners)>1{v.Blocked="The source ID or registration points to multiple existing dogs.";return v,nil}
- ok,e:=reviewIdentityCompatible(ctx,q,d,s.Record.Ref);if e!=nil{return v,e}
- v.CanMerge=ok&&(len(owners)==0||owners[d.ID])
- if len(owners)==0{v.CanSeparate=true}else if !owners[d.ID]{
-  for id:=range owners{
-   target,e:=dogByID(ctx,q,id);if e!=nil{return v,e}
-   v.CanSeparate,e=reviewIdentityCompatible(ctx,q,target,s.Record.Ref);if e!=nil{return v,e}
-   v.TargetDogID=id
+ if len(owners)>1{return block("The source ID, registration or other identity evidence points to multiple existing dogs. Resolve those identities first.")}
+ if len(owners)==0||owners[d.ID]{
+  // Preserve the existing human-confirmed source-only merge, including
+  // aliases or alternate names from a previously unlinked profile.
+  ok,e:=reviewIdentityCompatible(ctx,q,d,s.Record.Ref);if e!=nil{return v,e}
+  v.CanMerge=ok
+  v.CanSeparate=len(owners)==0
+  if !ok{
+   v.MergeBlocked=identityDifference(d,s.Record.Ref)
+   if v.MergeBlocked==""{v.MergeBlocked="The reported date of birth or sex contradicts an existing parent or offspring relationship."}
   }
+ }else{
+  // The source is already attached to another canonical dog. Use exactly
+  // the existing duplicate consolidation rules, not a reassignment of IDs.
+  for id:=range owners{
+   other,e:=dogByID(ctx,q,id);if e!=nil{return v,e}
+   v.TargetDogID=id
+   v.CanSeparate,e=reviewIdentityCompatible(ctx,q,other,s.Record.Ref);if e!=nil{return v,e}
+   // Include the other canonical dog's snapshot in the review token so
+   // changes to its data invalidate a previously offered merge.
+   v.MergeDonor=&other
+  }
+  plan,e:=directDogMergePlan(ctx,q,d,s.Source,s.Record.ID,s.Record);if e!=nil{return v,e}
+  v.CanMerge,v.MergeBlocked,v.MergeWarning=plan.Allowed,plan.Blocked,plan.Warning
+  if plan.Allowed{v.MergeFrom=plan.Donor.ID}
  }
- if !v.CanMerge&&!v.CanSeparate{v.Blocked="The candidate contradicts a registered identity or existing pedigree."}
+ if !v.CanMerge&&v.MergeBlocked==""{v.MergeBlocked="The candidate cannot be safely merged with the indexed identity."}
+ if !v.CanMerge&&!v.CanSeparate{v.Blocked="Neither decision is safe until the conflicting identity or pedigree evidence is resolved."}
  return v,nil
 }
 
-// Apply one candidate only. This never merges two canonical dog rows,
-// changes an existing parent link automatically, or creates a duplicate
-// where the source/registration already identifies an existing dog.
+// Apply one candidate only. A compatible source-linked duplicate can be
+// consolidated explicitly; conflicting parent links remain subject to review.
 func applyIdentityReview(ctx context.Context,tx *sql.Tx,c reviewItem,index int,choice string)(int64,bool,error){
  if c.Reason!=identityReviewReason||c.DogID==0||index<1||index>len(c.Candidates){return 0,false,errReviewInvalid}
  v:=c.Candidates[index-1]
@@ -60,17 +91,31 @@ func applyIdentityReview(ctx context.Context,tx *sql.Tx,c reviewItem,index int,c
  var records []Sourced
  if json.Unmarshal(c.Payload,&records)!=nil||index>len(records){return 0,false,errReviewInvalid}
  s:=records[index-1]
- preferred:=int64(0)
- if choice=="merge"{preferred=c.DogID}
- target,e:=storeRecord(ctx,tx,s.Source,s.Record,preferred);if e!=nil{return 0,false,e}
- if choice=="merge"&&target!=c.DogID||choice=="separate"&&target==c.DogID{return 0,false,errReviewInvalid}
- if e=saveSourceLocations(ctx,tx,target,s,"record");e!=nil{return 0,false,e}
- for _,p:=range []struct{ref *Ref;role string}{{s.Record.Sire,"sire"},{s.Record.Dam,"dam"}}{
-  if p.ref==nil{continue}
-  parent,e:=addParent(ctx,tx,target,p.ref,p.role,s.Source,s.Record.ID);if e!=nil{return 0,false,e}
-  if parent!=0{if e=saveSourceLocations(ctx,tx,parent,s,p.role);e!=nil{return 0,false,e}}
- }
- if e=invalidateAncestorSearch(ctx,tx,target);e!=nil{return 0,false,e}
+ var target int64
+ var e error
+ if choice=="merge"{
+  d,err:=dogByID(ctx,tx,c.DogID);if err!=nil{return 0,false,err}
+  plan:=dogMergePlan{Allowed:true}
+  if v.MergeFrom!=0{
+   plan,err=directDogMergePlan(ctx,tx,d,s.Source,s.Record.ID,s.Record);if err!=nil{return 0,false,err}
+   if !plan.Allowed||plan.Donor.ID!=v.MergeFrom{return 0,false,errReviewInvalid}
+  }
+  selected:=c
+  selected.Source,selected.SourceID,selected.record=s.Source,s.Record.ID,s.Record
+  // The merge audit must point at the actual ambiguous conflict, while
+  // validation uses the selected candidate's original record and source.
+  target,e=applyDogMergePlan(ctx,tx,selected,d,plan,s);if e!=nil{return 0,false,e}
+ }else if choice=="separate"{
+  target,e=storeRecord(ctx,tx,s.Source,s.Record,0);if e!=nil{return 0,false,e}
+  if target==c.DogID{return 0,false,errReviewInvalid}
+  if e=saveSourceLocations(ctx,tx,target,s,"record");e!=nil{return 0,false,e}
+  for _,p:=range []struct{ref *Ref;role string}{{s.Record.Sire,"sire"},{s.Record.Dam,"dam"}}{
+   if p.ref==nil{continue}
+   parent,e:=addParent(ctx,tx,target,p.ref,p.role,s.Source,s.Record.ID);if e!=nil{return 0,false,e}
+   if parent!=0{if e=saveSourceLocations(ctx,tx,parent,s,p.role);e!=nil{return 0,false,e}}
+  }
+  if e=invalidateAncestorSearch(ctx,tx,target);e!=nil{return 0,false,e}
+ }else{return 0,false,errReviewInvalid}
  if _,e=tx.ExecContext(ctx,`INSERT INTO conflict_identity_decisions(dog_id,source,source_id,ref,decision,target_id)
  VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(dog_id,source,source_id) DO UPDATE SET ref=EXCLUDED.ref,decision=EXCLUDED.decision,target_id=EXCLUDED.target_id,decided_at=now()`,c.DogID,s.Source,s.Record.ID,string(jsonBytes(s.Record.Ref)),choice,target);e!=nil{return 0,false,e}
  // Re-evaluate all candidates, including duplicate observations of the

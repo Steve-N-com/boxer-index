@@ -34,7 +34,7 @@ func directDogMergePlan(ctx context.Context,q querier,d Dog,source,sid string,r 
  if source==""||sid!=r.ID||validateRecord(r)!=nil{return block("The report does not contain a valid source profile.")}
  owners,e:=identityOwners(ctx,q,source,r.Ref);if e!=nil{return plan,e}
  if len(owners)>1{return block("The source ID and registration identify multiple existing dogs. Resolve those identities first.")}
- if !poCompatible(d,r.Ref){return block("The published registration, birth date or sex contradicts the indexed identity. Review the conflicting values first.")}
+ if reason:=identityDifference(d,r.Ref);reason!=""{return block(reason+" Review the conflicting values first.")}
  if normalize(d.Name)!=normalize(r.Name)&&!owners[d.ID]{return block("The names differ and the source is not already linked to this dog.")}
  if len(owners)==0||owners[d.ID]{
   ok,e:=reviewIdentityCompatible(ctx,q,d,r.Ref);if e!=nil{return plan,e}
@@ -43,7 +43,10 @@ func directDogMergePlan(ctx context.Context,q querier,d Dog,source,sid string,r 
  }
  for id:=range owners{plan.Donor,e=dogByID(ctx,q,id);if e!=nil{return plan,e}}
  other:=plan.Donor
- if normalize(other.Name)!=normalize(d.Name)||!compatible(d,Ref{DOB:other.DOB,Sex:other.Sex})||!poCompatible(other,r.Ref)||conflictingRegistrations(d,other){return block("The other indexed dog has incompatible name, registration, birth date or sex.")}
+ if normalize(other.Name)!=normalize(d.Name){return block("The other indexed dog has a different name. Review the identities first.")}
+ if reason:=identityDifference(d,Ref{DOB:other.DOB,Sex:other.Sex});reason!=""{return block("The other indexed dog is incompatible: "+reason)}
+ if reason:=identityDifference(other,r.Ref);reason!=""{return block("The source report disagrees with the other indexed dog: "+reason)}
+ if conflictingRegistrations(d,other){return block("The two indexed dogs have different registration numbers in the same registry. Review the registrations first.")}
  // Preserve the selected dog's links. If a distinct donor parent is
  // explicitly represented by this report, retain that disagreement as a
  // separate parent conflict; otherwise fail rather than discard evidence.
@@ -144,11 +147,19 @@ func mergeDirectDogReview(ctx context.Context,tx *sql.Tx,c reviewItem)(int64,err
  if c.Reason!=dogIdentityReason||!c.CanMergeDog{return 0,errReviewInvalid}
  d,e:=dogByID(ctx,tx,c.DogID);if e!=nil{return 0,e}
  plan,e:=directDogMergePlan(ctx,tx,d,c.Source,c.SourceID,c.record);if e!=nil{return 0,e}
- if !plan.Allowed{return 0,errReviewInvalid}
- if plan.Donor.ID!=0{if e=consolidateReviewDogs(ctx,tx,d,plan.Donor,c);e!=nil{return 0,e}}
  s:=Sourced{Source:c.Source,Record:c.record}
  if len(c.IncomingSources)>0{s.Filenames=c.IncomingSources[0].Files;if s.Record.URL==""{s.Record.URL=c.IncomingSources[0].URL}}
+ return applyDogMergePlan(ctx,tx,c,d,plan,s)
+}
+
+// Shared merge implementation for direct and per-candidate conflict review.
+// The caller has validated the plan under the indexing lock; consolidation
+// rechecks it again after locking the affected jobs.
+func applyDogMergePlan(ctx context.Context,tx *sql.Tx,c reviewItem,d Dog,plan dogMergePlan,s Sourced)(int64,error){
+ if !plan.Allowed{return 0,errReviewInvalid}
+ if plan.Donor.ID!=0{if e:=consolidateReviewDogs(ctx,tx,d,plan.Donor,c);e!=nil{return 0,e}}
  id,e:=storeRecord(ctx,tx,s.Source,s.Record,d.ID);if e!=nil{return 0,e}
+ if id!=d.ID{return 0,errReviewInvalid}
  if e=saveSourceLocations(ctx,tx,id,s,"record");e!=nil{return 0,e}
  for _,p:=range []struct{ref *Ref;role string;current,donor *int64}{{s.Record.Sire,"sire",d.SireID,plan.Donor.SireID},{s.Record.Dam,"dam",d.DamID,plan.Donor.DamID}}{
   if p.ref==nil{continue}

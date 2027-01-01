@@ -490,3 +490,20 @@ test('mixed manual groups display only actionable directions and reasons by defa
  assert.match(detail,/id="manual-descendants"/);
  assert.doesNotMatch(detail,/Offspring ancestors|Ancestor failure/);
 });
+
+test('ambiguous candidates show checked duplicate consolidation and specific blocked reasons',()=>{
+ const {run}=fixture(()=>{throw Error('unexpected network request')},'#review');
+ const html=run(`reviewCard({id:42,dog_id:8,reason:'ambiguous or insufficient identity evidence',source:'lookup',source_id:'8',token:'abc',payload:[],candidates:[
+ {candidate:1,source:'registry-a',source_id:'a',can_merge:true,can_separate:true,target_dog_id:20,merge_from:20,merge_donor:{id:20,name:'Same Boxer',dob:'2020-01-01',sex:'M',registrations:[{registry:'DEMO',registration:'123'}]},merge_warning:'Review differing parent link'},
+ {candidate:2,source:'registry-b',source_id:'b',can_separate:true,target_dog_id:21,merge_blocked:'Other dog is an indexing root'},
+ {candidate:3,source:'registry-c',source_id:'c',can_separate:true,merge_blocked:'Birth date differs'}
+ ]})`);
+ assert.match(html,/data-choice="merge"[^>]*data-candidate="1"[^>]*data-merge-from="20">Merge existing dog into indexed dog/);
+ assert.match(html,/#dog\/20/);
+ assert.match(html,/Same Boxer/);
+ assert.match(html,/Review differing parent link/);
+ assert.match(html,/Merge unavailable: Other dog is an indexing root/);
+ assert.match(html,/Merge unavailable: Birth date differs/);
+ assert.match(html,/Keep as separate existing dog/);
+ assert.doesNotMatch(html,/data-choice="merge"[^>]*data-candidate="[23]"/);
+});

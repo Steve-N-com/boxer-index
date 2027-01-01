@@ -97,13 +97,14 @@ func TestIdentityCandidateReviewIntegration(t *testing.T){
   return result.DogID
  }
  c:=get()
- if !strings.Contains(string(c.CurrentRaw),`"source":"seed"`)||len(c.Candidates)!=3||!c.Candidates[0].CanMerge||!c.Candidates[0].CanSeparate||c.Candidates[1].CanMerge||!c.Candidates[1].CanSeparate||c.Candidates[2].CanMerge||c.Candidates[2].TargetDogID!=existing{t.Fatalf("incorrect candidate state %+v",c)}
+ if !strings.Contains(string(c.CurrentRaw),`"source":"seed"`)||len(c.Candidates)!=3||!c.Candidates[0].CanMerge||!c.Candidates[0].CanSeparate||c.Candidates[1].CanMerge||!c.Candidates[1].CanSeparate||!c.Candidates[2].CanMerge||c.Candidates[2].MergeFrom!=existing||c.Candidates[2].TargetDogID!=existing{t.Fatalf("incorrect candidate state %+v",c)}
  choose(c,"merge",2,409) // sex contradiction
- choose(c,"merge",3,409) // already assigned to another canonical dog
  if got:=choose(c,"merge",1,200);got!=dog{t.Fatalf("merge target %d",got)}
  choose(c,"separate",2,409) // stale decision token
  c=get()
  if c.Candidates[0].Decision!="merge"||c.Candidates[0].TargetDogID!=dog{t.Fatalf("missing merge decision %+v",c)}
+ if c.Candidates[2].CanMerge||c.Candidates[2].MergeBlocked==""{t.Fatalf("contradictory duplicate still mergeable %+v",c.Candidates[2])}
+ choose(c,"merge",3,409) // the first decision now supplies incompatible identity
  separate:=choose(c,"separate",2,200);if separate==0||separate==dog||separate==existing{t.Fatalf("incorrect separate dog %d",separate)}
  c=get()
  if got:=choose(c,"separate",3,200);got!=existing{t.Fatalf("created duplicate instead of reusing separate dog %d",got)}
@@ -334,4 +335,69 @@ func TestAllParentConflictValueOptionsIntegration(t *testing.T){
  d,e:=dogByID(ctx,db,dog);must(e)
  if d.SireID==nil{t.Fatal("sire missing")}
  sire,e:=dogByID(ctx,db,*d.SireID);must(e);if sire.Name!="Father C"{t.Fatal(sire)}
+}
+
+func TestAmbiguousExistingDogMergeIntegration(t *testing.T){
+ db:=testDB(t);ctx:=context.Background()
+ must:=func(e error){t.Helper();if e!=nil{t.Fatal(e)}}
+ tx,e:=db.BeginTx(ctx,nil);must(e)
+ seed:=Record{Ref:Ref{ID:"seed",Name:"Ambiguous Boxer",Sex:"M"},Colour:"Fawn"}
+ dog,e:=storeRecord(ctx,tx,"seed",seed,0);must(e)
+ selectedSire,e:=addParent(ctx,tx,dog,&Ref{Name:"Selected father",Sex:"M"},"sire","seed","seed");must(e)
+ candidate:=Sourced{Source:"registry-a",Record:Record{Ref:Ref{ID:"other",Name:"Ambiguous Boxer",Registry:"DEMO",Registration:"100",Sex:"M",DOB:"2020-01-01"},Colour:"Brindle",URL:"https://example.invalid/other",Sire:&Ref{ID:"other-father",Name:"Reported father",Sex:"M",DOB:"2017-01-01"}},Filenames:[]string{"other.json"}}
+ donor,e:=storeRecord(ctx,tx,candidate.Source,candidate.Record,0);must(e)
+ if donor==dog{t.Fatal("expected independently indexed duplicate")}
+ _,e=addParent(ctx,tx,donor,candidate.Record.Sire,"sire",candidate.Source,candidate.Record.ID);must(e)
+ child,e:=resolve(ctx,tx,"",Ref{Name:"Known child",DOB:"2022-01-01",Sex:"F"},0);must(e)
+ must(setParent(ctx,tx,child,donor,"sire","registry-a","child",candidate.Record.Ref))
+ _,e=tx.ExecContext(ctx,"INSERT INTO roots(dog_id,run) VALUES($1,1)",donor);must(e)
+ alternate:=Sourced{Source:"registry-b",Record:Record{Ref:Ref{ID:"different",Name:"Ambiguous Boxer",Sex:"F"}}}
+ must(conflict(ctx,tx,dog,"lookup",strconv.FormatInt(dog,10),identityReviewReason,[]Sourced{candidate,alternate}))
+ must(tx.Commit())
+ get:=func()reviewItem{
+  t.Helper()
+  c,e:=scanReview(db.QueryRowContext(ctx,"SELECT "+reviewCols+" FROM conflicts WHERE dog_id=$1 AND reason=$2 AND NOT resolved",dog,identityReviewReason));must(e)
+  must(prepareReview(ctx,db,&c));return c
+ }
+ choose:=func(c reviewItem,index int,want int){
+  t.Helper()
+  req:=httptest.NewRequest("POST","/api/conflicts/1/resolve",strings.NewReader(string(jsonBytes(map[string]any{"choice":"merge","token":c.Token,"candidate":index}))))
+  req.SetPathValue("id",strconv.FormatInt(c.ID,10));w:=httptest.NewRecorder()
+  App{DB:db}.resolveReview(w,req)
+  if w.Code!=want{t.Fatalf("status %d want %d: %s",w.Code,want,w.Body.String())}
+ }
+ c:=get()
+ if c.Candidates[0].CanMerge||!c.Candidates[0].CanSeparate||!strings.Contains(c.Candidates[0].MergeBlocked,"indexing root"){t.Fatalf("root merge should be blocked: %+v",c.Candidates[0])}
+ if c.Candidates[1].CanMerge||!c.Candidates[1].CanSeparate||!strings.Contains(c.Candidates[1].MergeBlocked,"Sex differs"){t.Fatalf("missing explicit sex reason: %+v",c.Candidates[1])}
+ choose(c,1,409)
+ _,e=db.Exec("DELETE FROM roots WHERE dog_id=$1",donor);must(e)
+ c=get()
+ v:=c.Candidates[0]
+ if !v.CanMerge||!v.CanSeparate||v.MergeFrom!=donor||v.MergeDonor==nil||v.MergeWarning==""{t.Fatalf("compatible duplicate not offered: %+v",v)}
+ // Changing the donor after rendering must invalidate the review even
+ // when the new value is still compatible with a merge.
+ _,e=db.Exec("UPDATE dogs SET colour='White' WHERE id=$1",donor);must(e)
+ choose(c,1,409)
+ c=get()
+ choose(c,1,200)
+ d,e:=dogByID(ctx,db,dog);must(e)
+ if d.Name!=seed.Name||d.DOB!=candidate.Record.DOB||d.Colour!="Fawn"||d.SireID==nil||*d.SireID!=selectedSire||len(d.Registrations)!=1{t.Fatalf("wrong survivor %+v",d)}
+ var n int
+ must(db.QueryRow("SELECT count(*) FROM dogs WHERE id=$1",donor).Scan(&n));if n!=0{t.Fatal("duplicate not absorbed")}
+ must(db.QueryRow("SELECT count(*) FROM dogs WHERE id=$1 AND sire_id=$2",child,dog).Scan(&n));if n!=1{t.Fatal("offspring not transferred")}
+ must(db.QueryRow("SELECT count(*) FROM dog_merge_history WHERE absorbed_id=$1 AND survivor_id=$2 AND conflict_id=$3",donor,dog,c.ID).Scan(&n));if n!=1{t.Fatal("audit missing")}
+ must(db.QueryRow("SELECT count(*) FROM source_locations WHERE dog_id=$1 AND location IN ('other.json','https://example.invalid/other')",dog).Scan(&n));if n!=2{t.Fatalf("source locations not preserved: %d",n)}
+ must(db.QueryRow("SELECT count(*) FROM conflicts WHERE dog_id=$1 AND reason IN ('conflicting sire','conflicting colour') AND NOT resolved",dog).Scan(&n));if n!=2{t.Fatalf("conflicting values or parentage lost: %d",n)}
+ c=get()
+ if c.Candidates[0].Decision!="merge"||c.Candidates[0].TargetDogID!=dog||c.Candidates[1].Decision!=""{t.Fatalf("candidate decisions incorrect: %+v",c.Candidates)}
+}
+
+func TestAmbiguousCandidateRegistrationReasonIntegration(t *testing.T){
+ db:=testDB(t);ctx:=context.Background()
+ tx,e:=db.BeginTx(ctx,nil);if e!=nil{t.Fatal(e)}
+ dog,e:=resolve(ctx,tx,"",Ref{Name:"Registered Boxer",Registry:"NHSB",Registration:"123"},0);if e!=nil{t.Fatal(e)}
+ if e=tx.Commit();e!=nil{t.Fatal(e)}
+ d,e:=dogByID(ctx,db,dog);if e!=nil{t.Fatal(e)}
+ v,e:=identityCandidate(ctx,db,d,Sourced{Source:"demo",Record:Record{Ref:Ref{ID:"456",Name:d.Name,Registry:"NHSB",Registration:"456"}}},1)
+ if e!=nil||v.CanMerge||!v.CanSeparate||!strings.Contains(v.MergeBlocked,"Registration")||!strings.Contains(v.MergeBlocked,"123")||!strings.Contains(v.MergeBlocked,"456"){t.Fatalf("incorrect registration explanation: %+v %v",v,e)}
 }
