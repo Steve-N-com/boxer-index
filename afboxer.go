@@ -185,6 +185,7 @@ func afLitterRecords(doc *html.Node, sourceURL string) ([]Record, error) {
 		}
 	}
 	finish()
+	if blocks == 0 && strings.Contains(strings.ToLower(nodeText(doc)), "aucune annonce dans cette région") { return nil,nil }
 	if blocks == 0 || len(records) > 10000 {
 		return nil, errors.New("AFBoxer litter listing unrecognised or too large")
 	}
@@ -294,7 +295,22 @@ func afSelect(d Dog, ids map[string]map[string]bool, all []Record, children map[
 	selected:=strong
 	if len(selected)==0 {selected=weak}
 	if len(selected)>1 {return nil,errors.New("AFBoxer ambiguous dog; provide LOF number")}
-	if len(selected)==0 || children==nil {return selected,nil}
+	if children!=nil && len(selected)==0 {
+  for _,r:=range all {
+   if bad[r.ID]||matches(d,r.Ref,afSource,ids){continue}
+   for _,p:=range []*Ref{r.Sire,r.Dam}{
+    if p==nil||!compatible(d,*p)||!sameName(d,*p)&&!matches(d,*p,afSource,ids){continue}
+    // A numbered parent can be independently verified by the worker;
+    // unnumbered names are review candidates, not automatic links.
+    candidate:=r
+    parent,_,_:=afMatch(d,Record{Ref:*p},ids)
+    if p==r.Sire {candidate.Sire=&parent.Ref}else{candidate.Dam=&parent.Ref}
+    if validateRecord(candidate)==nil{children[""]=append(children[""],Sourced{Source:afSource,Record:candidate})}
+    break
+   }
+  }
+ }
+ if len(selected)==0 || children==nil {return selected,nil}
 	parent:=selected[0].Record
 	for id,r:=range byID {
 		if id==parent.ID || bad[id] {continue}
@@ -311,14 +327,34 @@ func afSelect(d Dog, ids map[string]map[string]bool, all []Record, children map[
 	return selected,nil
 }
 
+// Only published national and regional listing addresses are allowed.
+var afExtraPath=regexp.MustCompile(`^/Chiots/affiche_(portee|saillie)_(NO|NE|SO|SE|IF)\.php$`)
+func afExtraConfig(value string)([]string,error){
+ var out []string
+ seen:=map[string]bool{}
+ for _,raw:=range strings.Split(value,","){
+  if strings.TrimSpace(raw)==""{continue}
+  u,e:=url.Parse(strings.TrimSpace(raw))
+  if e!=nil||u.Scheme!="https"||u.Host!="www.afboxer.com"||u.User!=nil||u.Fragment!=""||u.RawQuery!=""||!afExtraPath.MatchString(u.Path){return nil,errors.New("invalid AFBoxer regional litter catalogue URL")}
+  if !seen[u.String()]{out=append(out,u.String());seen[u.String()]=true}
+ }
+ if len(out)>5{return nil,errors.New("select at most five AFBoxer regional listing URLs")}
+ return out,nil
+}
+
 func (s *PublicRegistry) afLookup(ctx context.Context,d Dog,ids map[string]map[string]bool,children map[string][]Sourced) ([]Sourced,error) {
 	var all []Record
 	var warnings error
-	for _, page := range []struct{path string;q url.Values;studs bool}{
+	pages:= []struct{path string;q url.Values;studs bool}{
 		{afStuds,nil,true},
 		{afLitters,url.Values{"type":{"portee"}},false},
 		{afLitters,url.Values{"type":{"saillie"}},false},
-	} {
+	}
+	for _,raw:=range s.afExtraURLs {
+		u,e:=url.Parse(raw);if e!=nil{return nil,e}
+		pages=append(pages,struct{path string;q url.Values;studs bool}{u.Path,u.Query(),false})
+	}
+	for _,page:=range pages{
 		records,e:=s.afPage(ctx,page.path,page.q,page.studs)
 		if e!=nil {
 			warnings=errors.Join(warnings,e)

@@ -243,7 +243,7 @@ Only a selected verified profile's visible, explicitly labelled offspring panel 
 
 ### Additional French exhibition catalogues
 
-These supplemental sources are disabled by default. Obtain permission for automated access first; they do not represent complete registries or all registered offspring. Each enabled source accepts one to eight comma-separated selected public catalogue URLs in its environment variable. Paste the actual URL of the public show, not the homepage. No entire archive, login-only area, PDF, or undocumented API is crawled.
+These supplemental sources are disabled by default. Obtain permission for automated access first; they do not represent complete registries or all registered offspring. Each enabled source accepts up to eight comma-separated selected public catalogue URLs in its environment variable. CEDIA and AFBoxer also accept explicitly selected annual index pages (see below); SCC Expo still requires at least one catalogue URL. No login-only area, PDF, or undocumented API is crawled.
 
 | Source ID in `PUBLIC_REGISTRIES` | Permission | Selected URLs |
 | --- | --- | --- |
@@ -255,7 +255,28 @@ These supplemental sources are disabled by default. Obtain permission for automa
 - **AFBoxer exhibitions:** choose HTML result pages from the [historical exhibition archive](https://www.afboxer.com/Expositions/expos.php), for example the [2026 national exhibition](https://www.afboxer.com/Catalogue/resultats.php?supok=225). Uses the same persistent pacing gate and authorisation as the existing AFBoxer stud/litter adapter; enable the two independently. PDF-only archive entries require an authorised converted import.
 - **SCC Expo:** select a public [electronic catalogue](https://www.sccexpo.fr/fr-FR/Home/Catalog/) URL such as `https://www.sccexpo.fr/fr-FR/Home/Ecatalog?day=1&idMani=894`, or individual public `/fr-FR/Home/EcatalogSubject?catalogId=...&day=...&idMani=...` profile URLs. Uses the existing isolated Chromium relay. For catalogue pages, only visible published dog-profile links mentioning the requested name or registration are followed, up to four per lookup. If the event catalogue does not expose those links or parent names, configure individual public profiles instead. No global name/LOF search or complete offspring listing is established.
 
-HTML catalogue facts are cached for 15 minutes (SCC Expo catalogue results are scoped to the search identity). Only records relevant to the selected dog and eligible offspring reach the indexing worker. Explicit numbered or otherwise verified parents can establish offspring; name-only relationships are candidates for conflict review, even when the parent did not compete at that event, and are not automatically attached. Multiple agreeing records retain their real show/profile links in the UI. No chip, owner or breeder information is stored. Changing the configured URLs invalidates ancestor-cache scope. Each source shares the configured HTTP/Chromium delay, robots rules, cooldown and 180-second lookup budget; AFBoxer exhibition traffic shares the original AFBoxer gate. All three are experimental: publicly indexed page text and SCC Expo's client-side template were inspected; live browser rendering and native export formats have not been verified. Tests use fictional HTML and rendered-text fixtures.
+#### Historical exhibition discovery and independent breeders
+
+After obtaining permission, configure selected public archive indexes instead of manually listing every show. For example (combine with your other enabled registries):
+
+```dotenv
+PUBLIC_REGISTRIES=cedia,afboxer,afboxer-exhibitions,breeder-archives
+CEDIA_AUTHORISED=true
+CEDIA_ARCHIVES=https://cedia.fr/default.asp?Annee=2025&ChoixMenu=Resultats&FiltreDepart=Race&ID_race=21111,https://cedia.fr/default.asp?Annee=2025&ChoixMenu=Resultats&FiltreDepart=Race&ID_race=21121
+AFBOXER_AUTHORISED=true
+AFBOXER_EXHIBITION_ARCHIVES=https://www.afboxer.com/Expositions/resultats-expos-2024.html
+AFBOXER_LITTER_CATALOGUES=https://www.afboxer.com/Chiots/affiche_portee_NE.php
+BREEDER_ARCHIVES_AUTHORISED=true
+BREEDER_ARCHIVES='[{"url":"https://www.contilia.com/breeding/breeding.htm","format":"contilia","affix":"con Tilia"}]'
+```
+
+- **CEDIA:** select up to eight Boxer-specific annual indexes, using the actual published URLs for fawn (21111), brindle (21121) or white (21131). Only valid linked Boxer-specific HTML results are followed; no guessed event IDs.
+- **AFBoxer:** select up to eight actual annual results pages, from the historical exhibition index. Only linked HTML catalogue results are supported. Up to five explicitly configured regional litter/mating pages supplement the national stud/litter/mating pages. These are current announcements, not a complete historical named-puppy registry. Unnamed puppy counts are never treated as dogs; older named data from authorised files can be imported with the existing CSV/JSON importer.
+- **Independent breeder archives:** enter up to eight expressly authorised public pages, using the `contilia` format for its specific breeding history or `table` for explicitly headed tables of registered-name, DOB and parent fields (column names `Name`, `DOB`, `Sire`, `Dam`, optionally `Sex`, `Registration`, `Sire DOB`, `Dam DOB`, `Sire Registration`, `Dam Registration`). The con Tilia parser uses the breeder's named litter entries and configured affix, never derives puppy sex from counts, and skips ambiguous/unsupported historical blocks. A uniquely named earlier puppy from that same kennel archive can identify a parent in a later litter by its recorded DOB. Other name-only relationships go to conflict review. Arbitrary layouts require a dedicated parser or local import; there is no general web search or automatic external-link following.
+
+Archive indexes are cached for 24 hours; up to four additional uncached historical event pages are fetched per lookup, with a combined limit of 256 linked events. Cached records are reused (seven days for discovered events), and incomplete coverage is reported in the queue until later jobs/refreshes expand it. These caches are process-local, not a bulk database import; only selected dog and verified relatives reach PostgreSQL. Independent archives share one new persistent pacing gate; the AFBoxer sources still share their original gate. Every request obeys the existing delay, robots and cooldown rules. Breeder destinations must be public HTTPS, with DNS/address checks, no redirects and no requests to Chiens de France or Centrale Canine through this adapter. The parsers are experimental; site markup may require adjustment.
+
+Explicit HTML catalogue facts are cached for 15 minutes (SCC Expo catalogue results are scoped to the search identity). Only records relevant to the selected dog and eligible offspring reach the indexing worker. Explicit numbered or otherwise verified parents can establish offspring; name-only relationships are candidates for conflict review, even when the parent did not compete at that event, and are not automatically attached. Multiple agreeing records retain their real show/profile links in the UI. No chip, owner or breeder information is stored. Changing the configured URLs invalidates ancestor-cache scope. Each source shares the configured HTTP/Chromium delay, robots rules, cooldown and 180-second lookup budget; AFBoxer exhibition traffic shares the original AFBoxer gate. All three are experimental: publicly indexed page text and SCC Expo's client-side template were inspected; live browser rendering and native export formats have not been verified. Tests use fictional HTML and rendered-text fixtures.
 
 Dutch Dog Data searches automatically using the known NHSB registration (or another known registry and number), then the registered name if needed. Exact compatible results only are followed; ambiguous or paginated result sets are not guessed or crawled. A direct profile URL remains optional for resolving ambiguous cases. Existing numeric profile IDs bypass search. Parent links are followed automatically within the ancestor limit. Offspring listed by registration are searched automatically when their indexing jobs run, with the original parent listing and the subsequently found individual profile retained as source evidence.
 
@@ -314,7 +335,10 @@ No automatic bulk scraping of publicly searchable websites is included. Obtain a
 | PUBLIC_REGISTRIES | Comma-separated opt-in direct registry IDs (see public registry sections above); default empty |
 | WORKING_DOG_AUTHORISED | Must be true only after obtaining automated access permission; default false |
 | CEDIA_AUTHORISED / SCC_EXPO_AUTHORISED | Must be true only after obtaining automated access permission; default false |
-| CEDIA_CATALOGUES / AFBOXER_EXHIBITION_CATALOGUES / SCC_EXPO_CATALOGUES | Comma-separated selected public catalogue URLs, required for each enabled exhibition source |
+| CEDIA_CATALOGUES / AFBOXER_EXHIBITION_CATALOGUES / SCC_EXPO_CATALOGUES | Comma-separated selected public catalogue URLs (optional when the corresponding annual indexes are configured) |
+| CEDIA_ARCHIVES / AFBOXER_EXHIBITION_ARCHIVES | Comma-separated selected annual index URLs, up to eight per source |
+| AFBOXER_LITTER_CATALOGUES | Optional regional listing URLs, up to five |
+| BREEDER_ARCHIVES_AUTHORISED / BREEDER_ARCHIVES | Permission flag and JSON array of selected public breeder archives |
 | SOURCE_API_URL | Optional authorised adapter URL |
 | SOURCE_API_TOKEN / SOURCE_API_TOKEN_FILE | Optional bearer token |
 | SOURCE_API_MIN_DELAY | Minimum pause after online requests, default `10s` |

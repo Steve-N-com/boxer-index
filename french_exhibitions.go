@@ -30,6 +30,7 @@ const (
 type exhibitionPage struct {
 	records []Record
 	until time.Time
+	warning error
 }
 
 // Reject arbitrary origins, credentials, fragments, paths and unexpected
@@ -49,7 +50,7 @@ func exhibitionURL(source, raw string) (*url.URL, error) {
 	switch source {
 	case cediaSource:
 		if u.Host == "cedia.fr" { u.Host = "www.cedia.fr" }
-		valid = u.Host == "www.cedia.fr" && u.Path == "/default.asp" && q.Get("ChoixMenu") == "DetailRes" && numericID.MatchString(q.Get("CodeExpoRes")) && (q.Get("ID_raceRes")=="21111" || q.Get("ID_raceRes")=="21121")
+		valid = u.Host == "www.cedia.fr" && u.Path == "/default.asp" && q.Get("ChoixMenu") == "DetailRes" && numericID.MatchString(q.Get("CodeExpoRes")) && cediaBoxerRace(q.Get("ID_raceRes"))
 		allowed = "Annee ChoixMenu CodeExpoRes FiltreDepart GroupeSel ID_clubRes ID_raceRes Lib_clubRes ListeTypeExpo TypeExpoRes"
 	case afExhibitionSource:
 		valid = u.Host == "www.afboxer.com" && u.Path == "/Catalogue/resultats.php" && numericID.MatchString(q.Get("supok"))
@@ -98,6 +99,7 @@ func expoColour(value string) string {
 	value = strings.ToLower(value)
 	if strings.Contains(value,"fauve") { return "fawn" }
 	if strings.Contains(value,"bring") { return "brindle" }
+	if strings.Contains(value,"blanc") { return "white" }
 	return ""
 }
 func expoDate(value string) string {
@@ -230,8 +232,8 @@ func exhibitionSelect(source string,d Dog,ids map[string]map[string]bool,all []R
 		}
 	}
 	selected,ambiguous:=exactCandidates(d,candidates,ids)
-	if !complete && len(d.Registrations)==0 && d.DOB=="" && len(ids)==0 { return nil,nil }
 	if ambiguous { selected=candidates }
+	if !complete && len(d.Registrations)==0 && d.DOB=="" && len(ids)==0 { selected=nil }
 	if children!=nil {
 		// The requested parent need not have competed in the event.
 		// Pass direct parent mentions independently of profile selection;
@@ -256,7 +258,15 @@ func (s *PublicRegistry) exhibitionLookup(ctx context.Context,d Dog,ids map[stri
 	var all []Record
 	var warning error
 	if s.exhibitionCache==nil {s.exhibitionCache=map[string]exhibitionPage{}}
-	for _,raw:=range s.exhibitionURLs {
+	urls:=append([]string(nil),s.exhibitionURLs...)
+	archiveLinks,archiveErr:=s.archiveCatalogues(ctx)
+	warning=errors.Join(warning,archiveErr)
+	seen:=map[string]bool{}
+	for _,raw:=range urls{seen[raw]=true}
+	for _,raw:=range archiveLinks{if !seen[raw]{urls=append(urls,raw);seen[raw]=true}}
+	newArchivePages:=0
+	incomplete:=false
+	for i,raw:=range urls {
 		u,e:=exhibitionURL(s.Info.ID,raw)
 		if e!=nil {return nil,e}
 		key:=u.String()
@@ -265,24 +275,41 @@ func (s *PublicRegistry) exhibitionLookup(ctx context.Context,d Dog,ids map[stri
 			for _,reg:=range d.Registrations {key+="\x00"+registrationKey(reg)}
 		}
 		if cached,ok:=s.exhibitionCache[key];ok && time.Now().Before(cached.until) {
-			all=append(all,cached.records...);continue
+			all=append(all,cached.records...);warning=errors.Join(warning,cached.warning);continue
 		}
+		archived:=i>=len(s.exhibitionURLs)
+		// Keep scanning cached facts even when the network budget is used up.
+		if archiveErr!=nil || archived && newArchivePages>=archiveFetchLimit {
+			incomplete=true;continue
+		}
+		if archived {newArchivePages++}
 		var records []Record
+		var parseErr error
 		if s.Info.ID==sccExpoSource {
 			records,e=s.sccExpoRecords(ctx,u,d)
 		}else{
 			var doc *html.Node
 			doc,e=s.get(ctx,u.Path,u.Query())
-			if e==nil && doc==nil {e=errors.New("exhibition catalogue missing")}
-			if e==nil {
-				if s.Info.ID==cediaSource {records,e=cediaRecords(doc,u.String())}else{records,e=afExhibitionRecords(doc,u.String())}
+			if e==nil && doc==nil {parseErr=errors.New("exhibition catalogue missing")}
+			if e==nil && doc!=nil {
+				if s.Info.ID==cediaSource {records,parseErr=cediaRecords(doc,u.String())}else{records,parseErr=afExhibitionRecords(doc,u.String())}
 			}
 		}
 		all=append(all,records...)
-		if e!=nil {warning=errors.Join(warning,e);break}
-		if len(s.exhibitionCache)>=128 {s.exhibitionCache=map[string]exhibitionPage{}}
-		s.exhibitionCache[key]=exhibitionPage{records:records,until:time.Now().Add(15*time.Minute)}
+		if e!=nil {warning=errors.Join(warning,e);archiveErr=e;continue}
+		// A changed layout must not starve older catalogues; retain the
+		// diagnostic and retry after expiry, not on every dog lookup.
+		warning=errors.Join(warning,parseErr)
+		ttl:=15*time.Minute
+		if archived {ttl=7*24*time.Hour}
+		if parseErr!=nil {ttl=24*time.Hour}
+		if len(s.exhibitionCache)>=archivePageLimit+maxExhibitionPages {
+			for k,v:=range s.exhibitionCache {if time.Now().After(v.until){delete(s.exhibitionCache,k)}}
+			if len(s.exhibitionCache)>=archivePageLimit+maxExhibitionPages {for k:=range s.exhibitionCache{delete(s.exhibitionCache,k);break}}
+		}
+		s.exhibitionCache[key]=exhibitionPage{records:records,until:time.Now().Add(ttl),warning:parseErr}
 	}
+	if incomplete {warning=errors.Join(warning,errors.New("exhibition archive search incomplete; remaining pages on later lookups"))}
 	selected,e:=exhibitionSelect(s.Info.ID,d,ids,all,children,warning==nil)
 	return selected,errors.Join(warning,e)
 }
