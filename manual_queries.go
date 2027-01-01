@@ -166,6 +166,7 @@ type manualInput struct{
  HTML string `json:"html"`
  Mode string `json:"mode"`
  ParentSex string `json:"parent_sex,omitempty"`
+ ConfirmIdentity bool `json:"confirm_identity,omitempty"`
  Pedigree *manualPage `json:"pedigree,omitempty"`
  Descendants *manualPage `json:"descendants,omitempty"`
  Token string `json:"token,omitempty"`
@@ -345,6 +346,38 @@ func manualRows(in manualInput,parent Record)([]Sourced,error){
  return parse(doc)
 }
 
+// A manual confirmation must never claim a LOF Select profile that is
+// already linked to a different canonical dog. Check under the same database
+// lock as preview/save, before accepting any related offspring or ancestors.
+func manualSCCProfileOwnedElsewhere(ctx context.Context,q querier,source,raw string,dogID int64)(bool,error){
+ if source!=sccSource{return false,nil}
+ id:=sccManualProfileID(raw)
+ if id==""{return false,nil}
+ var other bool
+ err:=q.QueryRowContext(ctx,"SELECT EXISTS(SELECT 1 FROM observations WHERE source=$1 AND source_id=$2 AND dog_id<>$3)",source,id,dogID).Scan(&other)
+ return other,err
+}
+
+// A manually selected dog can have a foreign studbook number while LOF
+// Select publishes neither a French registration nor a usable birth date.
+// In that case the user may confirm the exact-name profile explicitly.
+// This is not an automatic name-only match: no registration or date is
+// invented, and resolution still rejects source IDs belonging to another dog.
+func manualSCCSelect(d Dog,rec Record,ids map[string]map[string]bool,confirmed bool)([]Sourced,string,error){
+ if !poCompatible(d,rec.Ref){return nil,"",errors.New("The profile contradicts an existing registration, date or sex.")}
+ candidates:=[]Sourced{{Source:sccSource,Record:rec}}
+ selected,_:=exactCandidates(d,candidates,ids)
+ noLOF:=registrationKey(rec.Ref)==""
+ needsConfirmation:=noLOF&&!ids[sccSource][rec.ID]&&(rec.DOB==""||len(selected)!=1)
+ if needsConfirmation{
+  if !sameName(d,rec.Ref){return nil,"",errors.New("The pasted profile name does not match the selected dog.")}
+  if !confirmed{return nil,"",errors.New("LOF Select does not provide enough registration or birth-date information. Confirm that the page belongs to the selected dog using the checkbox, then preview again.")}
+  return candidates,"No published LOF number and insufficient independent identity evidence: your confirmation and the matching name allow this profile to be linked. Check all relationships before saving.",nil
+ }
+ if len(selected)!=1{return nil,"",errors.New("The pasted profile does not match the selected dog by its known identity.")}
+ return selected,"",nil
+}
+
 func manualParse(task manualQuery,d Dog,ids map[string]map[string]bool,in manualInput,allowChildren bool, maxAncestors int)(manualPreview,error){
  out:=manualPreview{Profiles:[]Record{},Children:[]Record{}}
  if in.ParentSex!=""{
@@ -364,10 +397,9 @@ func manualParse(task manualQuery,d Dog,ids map[string]map[string]bool,in manual
    chart,warning,err:=manualSCCChart(in.Text,&rec);if err!=nil{return out,err}
    if warning!=""{out.Warnings=append(out.Warnings,warning)}
    for _,entry:=range chart{if maxAncestors<0||manualAncestorDepth(entry.Position)<=maxAncestors{out.Ancestors=append(out.Ancestors,entry)}}
-   if rec.DOB==""&&registrationKey(rec.Ref)==""&&!ids[sccSource][rec.ID]{return out,errors.New("Include the dog’s published LOF registration or date of birth to verify the profile.")}
-   if !poCompatible(d,rec.Ref){return out,errors.New("The profile contradicts an existing registration, date or sex.")}
-   profiles, _=exactCandidates(d,[]Sourced{{Source:sccSource,Record:rec}},ids)
-   if len(profiles)!=1{return out,errors.New("The pasted profile does not match the selected dog by its known identity.")}
+   selected,identityWarning,err:=manualSCCSelect(d,rec,ids,in.ConfirmIdentity);if err!=nil{return out,err}
+   profiles=selected
+   if identityWarning!=""{out.Warnings=append(out.Warnings,identityWarning)}
   case "offspring":
    if !allowChildren{return out,errors.New("Offspring indexing is not enabled at this generation.")}
    id:=sccManualProfileID(location)
@@ -382,8 +414,8 @@ func manualParse(task manualQuery,d Dog,ids map[string]map[string]bool,in manual
    if fullPage {
     rec,err:=manualSCCProfile(in,d,location);if err!=nil{return out,err}
     if err=manualSCCProfileSex(in,&rec);err!=nil{return out,err}
-    candidates,_:=exactCandidates(d,[]Sourced{{Source:sccSource,Record:rec}},ids)
-    if !poCompatible(d,rec.Ref)||len(candidates)!=1||!verified&&rec.DOB==""&&registrationKey(rec.Ref)==""{return out,errors.New("The copied descendants page does not match the selected dog's known identity.")}
+    candidates,identityWarning,err:=manualSCCSelect(d,rec,ids,in.ConfirmIdentity);if err!=nil{return out,err}
+    if identityWarning!=""{out.Warnings=append(out.Warnings,identityWarning)}
     if rec.Sex==""{rec.Sex=d.Sex}
     parent=rec
     profiles=candidates
@@ -423,7 +455,7 @@ func manualParse(task manualQuery,d Dog,ids map[string]map[string]bool,in manual
  sort.Slice(out.Children,func(i,j int)bool{return string(jsonBytes(out.Children[i]))<string(jsonBytes(out.Children[j]))})
  if len(out.Profiles)+len(out.Children)==0{return out,errors.New("No identifiable records for this dog found in the copied page. Check the URL and paste the relevant profile or table; dismiss the task if the dog is absent.")}
  if len(out.Profiles)+len(out.Children)>1000{return out,errors.New("Too many matching records; paste one page at a time.")}
- out.Token=fmt.Sprintf("%x",sha256.Sum256(jsonBytes([]any{task.ID,task.JobID,task.Source,task.Direction,d,out,in.Mode,in.ParentSex,allowChildren,maxAncestors,in.Finish})))
+ out.Token=fmt.Sprintf("%x",sha256.Sum256(jsonBytes([]any{task.ID,task.JobID,task.Source,task.Direction,d,out,in.Mode,in.ParentSex,in.ConfirmIdentity,allowChildren,maxAncestors,in.Finish})))
  return out,nil
 }
 
@@ -441,6 +473,8 @@ func (a App) manualSubmit(w http.ResponseWriter,r *http.Request){
  task=manualGroupSummary(members)
  dog,e:=dogByID(ctx,tx,task.DogID);if e!=nil{a.fail(w,e);return}
  ids,e:=sourceIDs(ctx,tx,dog.ID);if e!=nil{a.fail(w,e);return}
+ other,e:=manualSCCProfileOwnedElsewhere(ctx,tx,task.Source,in.URL,dog.ID);if e!=nil{a.fail(w,e);return}
+ if other{problem(w,409,"This LOF Select profile is already linked to another dog. Check the URL and review the existing identities.");return}
  saveUp,saveDown,maxAncestors:=manualGroupPlan(scopes,in)
  preview,e:=manualParse(task,dog,ids,in,saveDown,maxAncestors);if e!=nil{problem(w,400,e.Error());return}
  // A new or changed underlying task requires a fresh preview.

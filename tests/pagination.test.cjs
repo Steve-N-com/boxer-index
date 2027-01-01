@@ -203,6 +203,7 @@ test('Centrale Canine manual query renders two independent optional paste fields
  const html=run("manualDetailPage({task:{id:1,dog_id:8,source:'centrale-canine',state:'pending',direction:'up',links:[]},dog:{id:8,name:'Test Boxer',registrations:[]}})");
  assert.match(html,/id="manual-pedigree"/);
  assert.match(html,/id="manual-descendants"/);
+ assert.match(html,/For foreign dogs without a published LOF number/);
  assert.doesNotMatch(html,/id="manual-mode"/);
  assert.doesNotMatch(html,/id="manual-pedigree"[^>]* required/);
  assert.doesNotMatch(html,/id="manual-descendants"[^>]* required/);
@@ -236,6 +237,7 @@ test('standalone combined preview sends each clipboard field independently',asyn
  elements.set('#manual-preview',{innerHTML:''});
  elements.set('#manual-pedigree',pedigree);
  elements.set('#manual-descendants',descendants);
+ elements.set('#manual-permission',{checked:true});
  elements.set('#manual-url',area('https://www.centrale-canine.fr/lofselect/chien/test-boxer-8'));
  elements.set('#manual-finish',{checked:false});
  elements.set('#manual-confirm',{});
@@ -246,6 +248,7 @@ test('standalone combined preview sends each clipboard field independently',asyn
  await form.onsubmit({preventDefault(){}});
  assert.equal(requests[0].url,'/api/dogs/8/manual?source=centrale-canine');
  assert.equal(requests[0].body.mode,'combined');
+ assert.equal(requests[0].body.confirm_identity,true);
  assert.deepEqual(requests[0].body.pedigree,{text:'pedigree text',html:'<p>Pedigree</p>'});
  assert.deepEqual(requests[0].body.descendants,{text:'descendants text',html:'<p>Descendants</p>'});
  assert.equal(requests[0].body.finish,false);
