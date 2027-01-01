@@ -397,3 +397,21 @@ test('single conflicting dog identity offers a compatible data merge',()=>{
  assert.doesNotMatch(blocked,/data-choice="merge_dog"/);
  assert.match(blocked,/Merge unavailable: Registration differs/);
 });
+
+test('conflict review offers every reported value, preserves evidence and blocks unsafe choices', () => {
+  const {run} = fixture(() => { throw Error('unexpected network request'); });
+  const html = run(`reviewCard({id:42,dog_id:1,field:'colour',source:'second',source_id:'2',token:'abc',
+    current:'Fawn',incoming:'Brindle',payload:{colour:'Brindle'},value_options:[
+      {id:1,value:'Fawn',current:true,evidence:{source:'first'},raw:{colour:'Fawn'}},
+      {id:2,value:'Brindle',can_accept:true,evidence:{source:'second'},raw:{colour:'Brindle'}},
+      {id:3,value:'White',can_accept:true,evidence:{source:'third',url:'https://example.invalid/3'},raw:{colour:'White'}},
+      {id:4,value:'Black',blocked:'Identity not verified',evidence:{source:'fourth'},raw:{colour:'Black'}}
+    ]})`);
+  assert.match(html,/All available source values/);
+  assert.match(html,/data-option="0">Keep indexed value/);
+  assert.match(html,/data-option="2">Use this value/);
+  assert.match(html,/data-option="3">Use this value/);
+  assert.match(html,/https:\/\/example\.invalid\/3/);
+  assert.match(html,/Identity not verified/);
+  assert.doesNotMatch(html,/data-option="[14]"/);
+});

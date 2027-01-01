@@ -250,3 +250,88 @@ func TestDirectDogMergeRejectsContradictoryIdentity(t *testing.T){
   if e!=nil||p.Allowed||p.Blocked==""{t.Fatalf("accepted conflicting identity %+v %v",p,e)}
  }
 }
+
+func TestAllConflictValueOptionsIntegration(t *testing.T){
+ db:=testDB(t);ctx:=context.Background()
+ must:=func(e error){t.Helper();if e!=nil{t.Fatal(e)}}
+ tx,e:=db.BeginTx(ctx,nil);must(e)
+ mk:=func(id,colour string)Record{return Record{Ref:Ref{ID:id,Name:"Multi-source boxer",Registry:"DEMO",Registration:"333",DOB:"2020-01-01",Sex:"M"},Colour:colour,URL:"https://example.invalid/"+id}}
+ first,second,third,empty:=mk("one","Fawn"),mk("two","Brindle"),mk("three","White"),mk("empty","")
+ dog,e:=storeRecord(ctx,tx,"one",first,0);must(e)
+ _,e=storeRecord(ctx,tx,"two",second,dog);must(e)
+ _,e=storeRecord(ctx,tx,"three",third,dog);must(e)
+ _,e=storeRecord(ctx,tx,"empty",empty,dog);must(e)
+ // A different field should remain in review when a colour is selected.
+ named:=third;named.Name="Alternate boxer name"
+ d,e:=dogByID(ctx,tx,dog);must(e)
+ must(recordValueConflicts(ctx,tx,d,"three",named,"name"))
+ // A later observation may differ from the original conflict payload.
+ latest:=third;latest.Colour="Grey"
+ _,e=tx.ExecContext(ctx,"UPDATE observations SET payload=$3 WHERE source=$1 AND source_id=$2","three",third.ID,string(jsonBytes(latest)));must(e)
+ must(tx.Commit())
+ get:=func()reviewItem{
+  c,e:=scanReview(db.QueryRowContext(ctx,"SELECT "+reviewCols+" FROM conflicts WHERE dog_id=$1 AND source='two' AND reason='conflicting colour' AND NOT resolved",dog));must(e)
+  must(prepareReview(ctx,db,&c));return c
+ }
+ choose:=func(c reviewItem,option int,want int){
+  raw,_:=json.Marshal(map[string]any{"choice":"value_choice","token":c.Token,"option":option})
+  req:=httptest.NewRequest("POST","/api/conflicts/1/resolve",strings.NewReader(string(raw)))
+  req.SetPathValue("id",strconv.FormatInt(c.ID,10));w:=httptest.NewRecorder()
+  App{DB:db}.resolveReview(w,req)
+  if w.Code!=want{t.Fatalf("status=%d want %d: %s",w.Code,want,w.Body.String())}
+ }
+ c:=get();var white int;found:=map[string]bool{}
+ for _,o:=range c.ValueOptions{
+  found[o.Value]=true
+  if o.Evidence.Source=="empty"||o.Value==""{t.Fatalf("empty value was offered: %+v",o)}
+  if o.Value=="White"&&o.CanAccept{white=o.ID}
+  if o.Value=="Fawn"&&!o.Current{t.Fatalf("indexed value not marked: %+v",o)}
+ }
+ if !found["Fawn"]||!found["Brindle"]||!found["White"]||!found["Grey"]||white==0{t.Fatalf("missing alternative values: %+v",c.ValueOptions)}
+ // Additional evidence invalidates an already rendered selection.
+ tx,e=db.BeginTx(ctx,nil);must(e)
+ newer:=mk("four","Black")
+ _,e=storeRecord(ctx,tx,"four",newer,dog);must(e);must(tx.Commit())
+ choose(c,white,409)
+ c=get();white=0
+ for _,o:=range c.ValueOptions{if o.Value=="White"&&o.CanAccept{white=o.ID}}
+ if white==0{t.Fatal("white choice disappeared")}
+ choose(c,white,200)
+ d,e=dogByID(ctx,db,dog);must(e);if d.Colour!="White"{t.Fatal(d)}
+ var observed string
+ must(db.QueryRow("SELECT payload->>'colour' FROM observations WHERE source='three' AND source_id='three'").Scan(&observed));if observed!="Grey"{t.Fatalf("newest observation overwritten: %s",observed)}
+ var count int
+ must(db.QueryRow("SELECT count(*) FROM conflicts WHERE dog_id=$1 AND reason='conflicting colour' AND NOT resolved",dog).Scan(&count));if count!=0{t.Fatalf("%d colour conflicts remain",count)}
+ must(db.QueryRow("SELECT count(*) FROM conflicts WHERE dog_id=$1 AND reason='conflicting name' AND NOT resolved",dog).Scan(&count));if count!=1{t.Fatalf("unrelated field affected: %d",count)}
+ tx,e=db.BeginTx(ctx,nil);must(e)
+ _,e=storeRecord(ctx,tx,"two",second,dog);must(e)
+ _,e=storeRecord(ctx,tx,"four",newer,dog);must(e);must(tx.Commit())
+ must(db.QueryRow("SELECT count(*) FROM conflicts WHERE dog_id=$1 AND reason='conflicting colour' AND NOT resolved",dog).Scan(&count));if count!=0{t.Fatal("previously rejected alternatives reopened")}
+}
+
+func TestAllParentConflictValueOptionsIntegration(t *testing.T){
+ db:=testDB(t);ctx:=context.Background()
+ must:=func(e error){t.Helper();if e!=nil{t.Fatal(e)}}
+ tx,e:=db.BeginTx(ctx,nil);must(e)
+ mk:=func(id,name,number string)Record{return Record{Ref:Ref{ID:id,Name:"Multi-parent boxer",Registry:"DEMO",Registration:"777",DOB:"2020-01-01",Sex:"M"},Sire:&Ref{ID:id+"-sire",Name:name,Registry:"DEMO",Registration:number,Sex:"M",DOB:"2017-01-01"}}}
+ a,b,c:=mk("a","Father A","701"),mk("b","Father B","702"),mk("c","Father C","703")
+ dog,e:=storeRecord(ctx,tx,"a",a,0);must(e)
+ _,e=addParent(ctx,tx,dog,a.Sire,"sire","a",a.ID);must(e)
+ _,e=storeRecord(ctx,tx,"b",b,dog);must(e)
+ _,e=addParent(ctx,tx,dog,b.Sire,"sire","b",b.ID);must(e)
+ _,e=storeRecord(ctx,tx,"c",c,dog);must(e)
+ _,e=addParent(ctx,tx,dog,c.Sire,"sire","c",c.ID);must(e)
+ must(tx.Commit())
+ review,e:=scanReview(db.QueryRowContext(ctx,"SELECT "+reviewCols+" FROM conflicts WHERE dog_id=$1 AND source='b' AND reason='conflicting sire'",dog));must(e)
+ must(prepareReview(ctx,db,&review))
+ option:=0
+ for _,o:=range review.ValueOptions{if strings.Contains(o.Value,"Father C")&&o.CanAccept{option=o.ID}}
+ if option==0{t.Fatalf("third sire unavailable: %+v",review.ValueOptions)}
+ raw,_:=json.Marshal(map[string]any{"choice":"value_choice","token":review.Token,"option":option})
+ req:=httptest.NewRequest("POST","/api/conflicts/1/resolve",strings.NewReader(string(raw)));req.SetPathValue("id",strconv.FormatInt(review.ID,10))
+ w:=httptest.NewRecorder();App{DB:db}.resolveReview(w,req)
+ if w.Code!=200{t.Fatalf("status=%d: %s",w.Code,w.Body.String())}
+ d,e:=dogByID(ctx,db,dog);must(e)
+ if d.SireID==nil{t.Fatal("sire missing")}
+ sire,e:=dogByID(ctx,db,*d.SireID);must(e);if sire.Name!="Father C"{t.Fatal(sire)}
+}
