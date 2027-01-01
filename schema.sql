@@ -178,3 +178,16 @@ CREATE OR REPLACE VIEW manual_query_coverage AS
   ELSE ''
  END AS coverage
  FROM manual_queries m JOIN dogs d ON d.id=m.dog_id JOIN roots r ON r.dog_id=m.root_id;
+
+-- Human identity decisions apply to a particular candidate profile and
+-- selected dog. Remember the identity fields so changed reports can be reviewed.
+CREATE TABLE IF NOT EXISTS conflict_identity_decisions (
+ dog_id bigint NOT NULL REFERENCES dogs,
+ source text NOT NULL,
+ source_id text NOT NULL,
+ ref jsonb NOT NULL,
+ decision text NOT NULL CHECK(decision IN ('merge','separate')),
+ target_id bigint NOT NULL REFERENCES dogs,
+ decided_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(dog_id,source,source_id)
+);

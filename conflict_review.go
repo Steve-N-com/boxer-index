@@ -13,7 +13,7 @@ import (
  "github.com/lib/pq"
 )
 
-// A review is an explanation of the evidence, not permission to merge dogs.
+// A review explains source evidence and permits explicit, checked decisions.
 type reviewItem struct {
  ID int64 `json:"id"`
  DogID int64 `json:"dog_id"`
@@ -22,6 +22,7 @@ type reviewItem struct {
  SourceID string `json:"source_id"`
  Reason string `json:"reason"`
  Payload json.RawMessage `json:"payload"`
+ CurrentRaw json.RawMessage `json:"current_raw,omitempty"`
  Created time.Time `json:"created_at"`
  Field string `json:"field"`
  Explanation string `json:"explanation"`
@@ -43,6 +44,12 @@ type reviewEvidence struct {
  Value string `json:"value,omitempty"`
  URL string `json:"url,omitempty"`
  Files []string `json:"files,omitempty"`
+ Candidate int `json:"candidate,omitempty"`
+ CanMerge bool `json:"can_merge,omitempty"`
+ CanSeparate bool `json:"can_separate,omitempty"`
+ Decision string `json:"decision,omitempty"`
+ TargetDogID int64 `json:"target_dog_id,omitempty"`
+ Blocked string `json:"blocked,omitempty"`
 }
 
 const reviewCols = "id,COALESCE(dog_id,0),source,source_id,reason,payload,created_at"
@@ -112,7 +119,7 @@ func explanations(reason string) string {
  case "conflicting registration": return "The source has a different number for a registry already recorded for this dog. A replacement is only possible if the source profile is already linked to this dog and the number is not assigned to another dog."
  case "conflicting sire": return "The source names a different father from the one already linked. Choose the correct sire; the replacement must pass identity and pedigree checks."
  case "conflicting dam": return "The source names a different mother from the one already linked. Choose the correct dam; the replacement must pass identity and pedigree checks."
- case "ambiguous or insufficient identity evidence": return "The search found candidates that could not be uniquely matched to this dog. A name alone is not enough to distinguish dogs with similar names. Compare the candidates and add a verified registration or birth date in the dog's indexing configuration before retrying."
+ case "ambiguous or insufficient identity evidence": return "The search found candidates that could not be uniquely matched to this dog. Compare each candidate with the indexed dog. Merge its data into this dog only if it is the same dog, or keep it as a separate dog. Existing identifiers and pedigree relationships cannot be overridden by this decision."
  case "conflicting dog identity","conflicting offspring identity": return "The reported registration, source profile, date or sex disagrees with existing identity evidence. This may be a different dog; accepting it automatically could merge unrelated pedigrees."
  case "ambiguous sire","ambiguous dam": return "The proposed parent matches inconsistent identity evidence or multiple existing dogs. Confirm the parent's registration before changing the relationship."
  case "parent sex conflict": return "The proposed parent has a sex inconsistent with the sire or dam role. The relationship was not added."
@@ -231,13 +238,44 @@ func prepareReview(ctx context.Context,q querier,c *reviewItem) error {
    if agrees {v,e:=evidenceFor(ctx,q,o.source,o.id,o.r);if e!=nil{return e};c.CurrentSources=append(c.CurrentSources,v)}
   }
   if len(c.CurrentSources)==0 {c.CurrentSources=[]reviewEvidence{{Source:"Indexed value (original source not recorded)"}}}
- }else if c.Reason=="ambiguous or insufficient identity evidence"{
+ }else if c.Reason==identityReviewReason{
   var records []Sourced
-  if json.Unmarshal(c.Payload,&records)==nil{for _,s:=range records{v:=reviewEvidence{Source:s.Source,SourceID:s.Record.ID,URL:safeSourceURL(s.Record.URL),Files:s.Filenames,Value:describeRef(s.Record.Ref)};c.Candidates=append(c.Candidates,v)}}
+  if json.Unmarshal(c.Payload,&records)==nil{
+   for i,s:=range records{
+    v,e:=identityCandidate(ctx,q,d,s,i+1);if e!=nil{return e}
+    c.Candidates=append(c.Candidates,v)
+   }
+  }
   c.Incoming=""
  }
- c.Token=fmt.Sprintf("%x",sha256.Sum256([]byte(fmt.Sprintf("%d:%s:%s:%s",c.ID,c.currentKey,c.incomingKey,c.Payload))))
+ // Include canonical values as well as actual stored source reports.
+ // Raw observations can disagree with the canonical value; label them as
+ // evidence, not as the accepted value.
+ currentRaw,e:=indexedReviewRaw(ctx,q,d,parent);if e!=nil{return e}
+ c.CurrentRaw=currentRaw
+ if c.Reason==identityReviewReason{
+  c.Token=fmt.Sprintf("%x",sha256.Sum256(jsonBytes([]any{c.ID,d,c.Payload,c.Candidates})))
+ }else{c.Token=fmt.Sprintf("%x",sha256.Sum256([]byte(fmt.Sprintf("%d:%s:%s:%s",c.ID,c.currentKey,c.incomingKey,c.Payload))))}
  return nil
+}
+
+func indexedReviewRaw(ctx context.Context,q querier,d,parent Dog)(json.RawMessage,error){
+ type rawObservation struct{
+  Source string `json:"source"`
+  SourceID string `json:"source_id"`
+  Payload json.RawMessage `json:"payload"`
+ }
+ observations:=[]rawObservation{}
+ rows,e:=q.QueryContext(ctx,"SELECT source,source_id,payload FROM observations WHERE dog_id=$1 ORDER BY source,source_id",d.ID);if e!=nil{return nil,e}
+ defer rows.Close()
+ for rows.Next(){var o rawObservation;var raw []byte
+  if e=rows.Scan(&o.Source,&o.SourceID,&raw);e!=nil{return nil,e}
+  o.Payload=json.RawMessage(raw);observations=append(observations,o)
+ }
+ if e=rows.Err();e!=nil{return nil,e}
+ current:=map[string]any{"dog":d,"observations":observations}
+ if parent.ID!=0{current["currently_linked_parent"]=parent}
+ return json.RawMessage(jsonBytes(current)),nil
 }
 
 // Store value discrepancies without changing identity checks or observations.
@@ -323,15 +361,28 @@ func applyReview(ctx context.Context,tx *sql.Tx,c reviewItem) error{
 
 func (a App) resolveReview(w http.ResponseWriter,r *http.Request){
  id,ok:=pathID(w,r);if !ok{return}
- var in struct{Choice string `json:"choice"`;Token string `json:"token"`}
+ var in struct{Choice string `json:"choice"`;Token string `json:"token"`;Candidate int `json:"candidate,omitempty"`}
  if !decode(w,r,&in){return}
- if in.Choice!="current"&&in.Choice!="incoming"{problem(w,400,"Choose the existing or source value");return}
+ if in.Choice!="current"&&in.Choice!="incoming"&&in.Choice!="merge"&&in.Choice!="separate"{problem(w,400,"Choose a value or identity decision");return}
  ctx:=r.Context();tx,e:=a.DB.BeginTx(ctx,nil);if e!=nil{a.fail(w,e);return};defer tx.Rollback()
  if e=lock(ctx,tx);e!=nil{a.fail(w,e);return}
  c,e:=scanReview(tx.QueryRowContext(ctx,"SELECT "+reviewCols+" FROM conflicts WHERE id=$1 AND NOT resolved FOR UPDATE",id))
  if e!=nil{a.fail(w,e);return}
  if e=prepareReview(ctx,tx,&c);e!=nil{a.fail(w,e);return}
  if c.Token!=in.Token{problem(w,409,"This conflict changed. Refresh the review before choosing.");return}
+ if in.Choice=="merge"||in.Choice=="separate"{
+  target,complete,err:=applyIdentityReview(ctx,tx,c,in.Candidate,in.Choice)
+  if err!=nil{
+   if errors.Is(err,errReviewInvalid)||errors.Is(err,errConflict){problem(w,409,"The candidate conflicts with an existing identity or pedigree. No changes were saved.");return}
+   a.fail(w,err);return
+  }
+  if complete{if _,e=tx.ExecContext(ctx,"UPDATE conflicts SET resolved=true,resolution='identity reviewed',resolved_at=now() WHERE id=$1",id);e!=nil{a.fail(w,e);return}}
+  if e=tx.Commit();e!=nil{a.fail(w,e);return}
+  logger(ctx).Info("identity candidate reviewed","conflict_id",id,"choice",in.Choice,"candidate",in.Candidate,"target_dog_id",target,"complete",complete)
+  writeJSON(w,200,map[string]any{"ok":true,"dog_id":target,"complete":complete})
+  return
+ }
+
  if in.Choice=="incoming"{
   if e=applyReview(ctx,tx,c);e!=nil{
    if errors.Is(e,errReviewInvalid)||errors.Is(e,errConflict){problem(w,409,"The selected value conflicts with an existing identity or pedigree relationship. No changes were saved.");return}

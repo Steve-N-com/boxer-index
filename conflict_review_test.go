@@ -67,3 +67,57 @@ func TestConflictReviewIntegration(t *testing.T){
  choose(c,c.Token,"current",200)
  d,e=dogByID(ctx,db,dog);must(e);if d.DOB!="2020-01-01"{t.Fatal(d)}
 }
+
+func TestIdentityCandidateReviewIntegration(t *testing.T){
+ db:=testDB(t);ctx:=context.Background()
+ tx,e:=db.BeginTx(ctx,nil);if e!=nil{t.Fatal(e)}
+ must:=func(e error){t.Helper();if e!=nil{t.Fatal(e)}}
+ seed:=Record{Ref:Ref{ID:"seed",Name:"Example Boxer",Sex:"M"},Colour:"Fawn"}
+ dog,e:=storeRecord(ctx,tx,"seed",seed,0);must(e)
+ first:=Sourced{Source:"registry-a",Record:Record{Ref:Ref{ID:"a",Name:"Example Boxer",Registry:"DEMO",Registration:"100",Sex:"M",DOB:"2020-01-01"},URL:"https://example.invalid/a",Sire:&Ref{ID:"sire",Name:"Example Sire",Sex:"M",DOB:"2017-01-01"}},Filenames:[]string{"a.json"}}
+ second:=Sourced{Source:"registry-b",Record:Record{Ref:Ref{ID:"b",Name:"Example Boxer",Registry:"DEMO",Registration:"200",Sex:"F",DOB:"2021-01-01"},URL:"https://example.invalid/b"}}
+ third:=Sourced{Source:"registry-c",Record:Record{Ref:Ref{ID:"c",Name:"Example Boxer",Registry:"DEMO",Registration:"300",Sex:"M",DOB:"2022-01-01"}}}
+ existing,e:=storeRecord(ctx,tx,third.Source,third.Record,0);must(e)
+ candidates:=[]Sourced{first,second,third}
+ must(conflict(ctx,tx,dog,"lookup",strconv.FormatInt(dog,10),identityReviewReason,candidates))
+ must(tx.Commit())
+ get:=func()reviewItem{
+  t.Helper()
+  c,e:=scanReview(db.QueryRowContext(ctx,"SELECT "+reviewCols+" FROM conflicts WHERE dog_id=$1 AND reason=$2 AND NOT resolved",dog,identityReviewReason));must(e)
+  must(prepareReview(ctx,db,&c));return c
+ }
+ choose:=func(c reviewItem,choice string,index,want int)int64{
+  t.Helper()
+  req:=httptest.NewRequest("POST","/api/conflicts/1/resolve",strings.NewReader(string(jsonBytes(map[string]any{"choice":choice,"token":c.Token,"candidate":index}))))
+  req.SetPathValue("id",strconv.FormatInt(c.ID,10));w:=httptest.NewRecorder()
+  App{DB:db}.resolveReview(w,req)
+  if w.Code!=want{t.Fatalf("status %d want %d: %s",w.Code,want,w.Body.String())}
+  var result struct{DogID int64 `json:"dog_id"`}
+  if want==200{must(json.Unmarshal(w.Body.Bytes(),&result))}
+  return result.DogID
+ }
+ c:=get()
+ if !strings.Contains(string(c.CurrentRaw),`"source":"seed"`)||len(c.Candidates)!=3||!c.Candidates[0].CanMerge||!c.Candidates[0].CanSeparate||c.Candidates[1].CanMerge||!c.Candidates[1].CanSeparate||c.Candidates[2].CanMerge||c.Candidates[2].TargetDogID!=existing{t.Fatalf("incorrect candidate state %+v",c)}
+ choose(c,"merge",2,409) // sex contradiction
+ choose(c,"merge",3,409) // already assigned to another canonical dog
+ if got:=choose(c,"merge",1,200);got!=dog{t.Fatalf("merge target %d",got)}
+ choose(c,"separate",2,409) // stale decision token
+ c=get()
+ if c.Candidates[0].Decision!="merge"||c.Candidates[0].TargetDogID!=dog{t.Fatalf("missing merge decision %+v",c)}
+ separate:=choose(c,"separate",2,200);if separate==0||separate==dog||separate==existing{t.Fatalf("incorrect separate dog %d",separate)}
+ c=get()
+ if got:=choose(c,"separate",3,200);got!=existing{t.Fatalf("created duplicate instead of reusing separate dog %d",got)}
+ d,e:=dogByID(ctx,db,dog);must(e)
+ if d.DOB!="2020-01-01"||d.Sex!="M"||d.Colour!="Fawn"||len(d.Registrations)!=1||d.Registrations[0].Registration!="100"||d.SireID==nil{t.Fatalf("merged dog %+v",d)}
+ other,e:=dogByID(ctx,db,separate);must(e)
+ if other.Sex!="F"||len(other.Registrations)!=1||other.Registrations[0].Registration!="200"{t.Fatalf("separate dog %+v",other)}
+ var n int
+ must(db.QueryRow("SELECT count(*) FROM dogs").Scan(&n));if n!=4{t.Fatalf("unexpected dogs %d",n)}
+ must(db.QueryRow("SELECT count(*) FROM conflicts WHERE dog_id=$1 AND reason=$2 AND NOT resolved",dog,identityReviewReason).Scan(&n));if n!=0{t.Fatal("identity review not completed")}
+ must(db.QueryRow("SELECT count(*) FROM source_locations WHERE dog_id=$1 AND location IN ('a.json','https://example.invalid/a')",dog).Scan(&n));if n!=2{t.Fatalf("source locations %d",n)}
+ filtered,e:=excludeSeparateIdentity(ctx,db,dog,candidates);must(e)
+ if len(filtered)!=1||filtered[0].Source!="registry-a"{t.Fatalf("separate identity not excluded %+v",filtered)}
+ candidates[1].Record.DOB="2021-02-01"
+ filtered,e=excludeSeparateIdentity(ctx,db,dog,candidates);must(e)
+ if len(filtered)!=2{t.Fatalf("changed identity not reconsidered %+v",filtered)}
+}

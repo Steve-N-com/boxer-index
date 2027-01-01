@@ -357,3 +357,17 @@ test('manual queries default to actionable groups and can reveal covered groups'
  const mixed=run("manualCard({id:1,dog_id:8,name:'Test Boxer',source:'centrale-canine',state:'pending',direction:'up',directions:['up','down'],needed_directions:['down'],task_count:2,covered_count:1,reason:'Blocked'})");
  assert.match(mixed,/Still needed: Offspring/);
 });
+
+test('conflict review compares raw evidence and renders per-candidate identity actions',()=>{
+ const {run}=fixture(async()=>response({}),'#review');
+ const html=run("reviewCard({id:9,dog_id:8,dog_name:'Test Boxer',source:'lookup',reason:'ambiguous or insufficient identity evidence',current:'Test Boxer',token:'abc',current_raw:{dog:{name:'<indexed>'}},payload:[{Record:{name:'<reported>'}}],candidates:[{source:'one',source_id:'a',candidate:1,can_merge:true,can_separate:true},{source:'two',source_id:'b',candidate:2,can_separate:true,target_dog_id:5},{source:'three',source_id:'c',candidate:3,decision:'merge',target_dog_id:8}]})");
+ assert.match(html,/review-choices review-raw/);
+ assert.match(html,/&lt;indexed&gt;/);
+ assert.match(html,/&lt;reported&gt;/);
+ assert.match(html,/data-choice="merge"[^>]*data-candidate="1"/);
+ assert.match(html,/data-choice="separate"[^>]*data-candidate="1"/);
+ assert.match(html,/Create separate dog/);
+ assert.match(html,/Keep as separate existing dog/);
+ assert.match(html,/Merged into indexed dog/);
+ assert.doesNotMatch(html,/data-choice="merge"[^>]*data-candidate="[23]"/);
+});
