@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS roots (
  run bigint NOT NULL DEFAULT 0, refresh_hours int NOT NULL DEFAULT 168 CHECK(refresh_hours BETWEEN 1 AND 8760),
  next_run timestamptz NOT NULL DEFAULT now()
 );
+-- Existing roots retain their original refresh behaviour by default.
+ALTER TABLE roots ADD COLUMN IF NOT EXISTS missing_ancestors_only boolean NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS jobs (
  id bigserial PRIMARY KEY, root_id bigint NOT NULL REFERENCES roots(dog_id) ON DELETE CASCADE,
  run bigint NOT NULL, dog_id bigint NOT NULL REFERENCES dogs, direction text NOT NULL CHECK(direction IN ('self','up','down','up-offspring')),

@@ -137,6 +137,7 @@ func (a App) routes() http.Handler {
 	m.HandleFunc("GET /api/roots", a.roots)
 	m.HandleFunc("POST /api/roots", a.saveRoot)
 	m.HandleFunc("POST /api/roots/{id}/refresh", a.refresh)
+	m.HandleFunc("POST /api/roots/{id}/remove", a.removeRoot)
 	m.HandleFunc("GET /api/jobs", a.jobs)
 	m.HandleFunc("POST /api/jobs/{id}/action", a.jobAction)
 	m.HandleFunc("POST /api/jobs/action", a.bulkJobAction)
@@ -419,9 +420,29 @@ func (a App) saveRoot(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, e)
 		return
 	}
-	slog.Info("indexing root saved", "dog_id", in.Root.DogID, "enabled", in.Root.Enabled, "ancestors", in.Root.Ancestors, "ancestor_limit", in.Root.AncestorLimit, "offspring", in.Root.Offspring, "offspring_limit", in.Root.OffspringLimit, "refresh_hours", in.Root.RefreshHours)
+	slog.Info("indexing root saved", "dog_id", in.Root.DogID, "enabled", in.Root.Enabled, "ancestors", in.Root.Ancestors, "ancestor_limit", in.Root.AncestorLimit, "missing_ancestors_only", in.Root.MissingAncestorsOnly, "offspring", in.Root.Offspring, "offspring_limit", in.Root.OffspringLimit, "refresh_hours", in.Root.RefreshHours)
 	writeJSON(w, 200, map[string]any{"dog_id": in.Root.DogID})
 }
+// A root is an indexing configuration, not the canonical dog. Its jobs and
+// manual requests cascade with the root; all dog data and source evidence stay.
+func (a App) removeRoot(w http.ResponseWriter, r *http.Request) {
+ id, ok := pathID(w, r)
+ if !ok { return }
+ ctx := r.Context()
+ tx, e := a.DB.BeginTx(ctx, nil)
+ if e != nil { a.fail(w,e); return }
+ defer tx.Rollback()
+ if e = lock(ctx,tx); e != nil { a.fail(w,e); return }
+ result,e := tx.ExecContext(ctx,"DELETE FROM roots WHERE dog_id=$1",id)
+ if e != nil { a.fail(w,e); return }
+ n,e := result.RowsAffected()
+ if e != nil { a.fail(w,e); return }
+ if n == 0 { problem(w,404,"Indexing root not found"); return }
+ if e = tx.Commit(); e != nil { a.fail(w,e); return }
+ logger(ctx).Info("indexing root removed", "dog_id",id)
+ writeJSON(w,200,map[string]bool{"ok":true})
+}
+
 func (a App) refresh(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
