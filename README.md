@@ -456,8 +456,10 @@ solid, and connections spanning multiple displayed rows are dashed.
 Scroll or drag to pan, zoom in/out, fit the graph, or center the selected dog.
 Use the full-screen button at the bottom right to fill the browser window
 while keeping the graph controls and current zoom. Click it again or press
-Escape to restore the normal view; leaving the visualization also restores
-the normal layout.
+Escape to restore the normal view. Full-screen mode is retained when
+re-centering on another dog or changing generation settings. Leaving the
+visualization (including returning to the dog picker) restores the normal
+layout.
 Hover or focus a card to highlight all displayed dogs and edges on every
 directed lineage between the hovered dog
 and the selected dog, including longer alternatives to direct or shorter

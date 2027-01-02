@@ -291,8 +291,8 @@ function reviewCard(c){
  return '<article class="conflict"><h3>'+esc(field||c.reason)+'</h3><div class="actions">'+pill('review')+(field&&c.reason==='conflicting dog identity'?'<span class="source-tag">'+esc(c.reason)+'</span>':'')+(c.dog_id?dogLink(c.dog_id,c.dog_name||'Dog #'+c.dog_id):'')+'<span class="source-tag">'+esc(c.source)+' / '+esc(c.source_id)+'</span></div><p>'+esc(c.explanation)+'</p>'+compare+allValues+candidates+mergeDog+choice+'<details><summary>Raw source evidence</summary><div class="review-choices review-raw"><div class="review-choice"><h4>Currently indexed</h4><p class="help">Canonical dog and stored observations</p><pre>'+esc(c.current_raw?JSON.stringify(c.current_raw,null,2):'No indexed evidence recorded.')+'</pre></div><div class="review-choice"><h4>Reported by source</h4><p class="help">Original conflict payload</p><pre>'+esc(JSON.stringify(c.payload,null,2))+'</pre></div></div></details></article>';
 }
 async function render(){
- if(typeof pedigree!=='undefined')pedigree.dispose();
  const token=++viewToken,hash=location.hash.slice(1)||'overview',page=hash.split(/[/?]/)[0],target=$('#view');
+ if(typeof pedigree!=='undefined')pedigree.dispose(hash);
  const section=page==='dog'||page==='manual-dog'?'dogs':page;
  const titles={overview:'Overview',dogs:'Dogs',roots:'Indexing roots',pedigree:'Pedigree',sources:'Data sources',jobs:'Indexing queue',manual:'Manual queries',review:'Review conflicts'};
  document.querySelectorAll('nav a').forEach(el=>el.classList.toggle('active',el.dataset.nav===section));
