@@ -78,12 +78,12 @@ func TestPedigreeGraphBrowserRenderedUI(t *testing.T) {
 	if e!=nil||!lineStyles{t.Fatalf("pedigree canvas line styles did not distinguish generation gaps: %v",e)}
 
 
-	// Exercise the real control and hover handlers, checking both the
+	// Exercise the real hover and focus handlers, checking both the
 	// visible cards and the highlighted (fully opaque) canvas connections.
 	checkHover:=func(action string, names string, edges int){
 		t.Helper()
 		var changed bool
-		err:=b.evaluate(ctx,`(()=>{const cards=[...document.querySelectorAll('.pedigree-node')],card=cards.find(x=>x.querySelector('.pedigree-name').textContent==='Grandparent'),toggle=document.querySelector('#pedigree-highlight-path');window.__pedigreeStrokes=[];`+action+`;return true})()`,&changed)
+		err:=b.evaluate(ctx,`(()=>{const cards=[...document.querySelectorAll('.pedigree-node')],card=cards.find(x=>x.querySelector('.pedigree-name').textContent==='Grandparent');window.__pedigreeStrokes=[];`+action+`;return true})()`,&changed)
 		if err!=nil||!changed{t.Fatalf("hover action failed: %v",err)}
 		err=b.wait(ctx,func()(bool,error){
 			var ready bool
@@ -92,11 +92,10 @@ func TestPedigreeGraphBrowserRenderedUI(t *testing.T) {
 		})
 		if err!=nil{t.Fatalf("unexpected hover highlights (%s): %v",names,err)}
 	}
-	var defaultOff bool
-	e=b.evaluate(ctx,`document.querySelector('#pedigree-highlight-path').checked===false`,&defaultOff)
-	if e!=nil||!defaultOff{t.Fatalf("path checkbox was not off by default: %v",e)}
-	checkHover(`card.dispatchEvent(new PointerEvent('pointerenter'))`,"Grandparent|Shared sire",1)
-	checkHover(`toggle.click()`,"Dam|Example Boxer|Grandparent|Shared sire",4)
+	var noToggle bool
+	e=b.evaluate(ctx,`!document.querySelector('#pedigree-highlight-path')&&!document.querySelector('.pedigree-controls').textContent.includes('Highlight all paths to selected dog')`,&noToggle)
+	if e!=nil||!noToggle{t.Fatalf("path checkbox should not be rendered: %v",e)}
+	checkHover(`card.dispatchEvent(new PointerEvent('pointerenter'))`,"Dam|Example Boxer|Grandparent|Shared sire",4)
 	// The shared sire has both a direct edge to the selected dog and a
 	// longer directed lineage through the dam. Both must be highlighted,
 	// but hovering the dam must not reverse direction through her sire.
@@ -106,18 +105,21 @@ func TestPedigreeGraphBrowserRenderedUI(t *testing.T) {
 	checkHover(`card.dispatchEvent(new PointerEvent('pointerleave'))`,"Dam|Example Boxer|Grandparent|Offspring|Shared sire",5)
 	checkHover(`card.querySelector('.pedigree-name').focus()`,"Dam|Example Boxer|Grandparent|Shared sire",4)
 	checkHover(`card.querySelector('.pedigree-name').blur()`,"Dam|Example Boxer|Grandparent|Offspring|Shared sire",5)
-	checkHover(`toggle.click();card.dispatchEvent(new PointerEvent('pointerenter'))`,"Grandparent|Shared sire",1)
-	checkHover(`toggle.click();card.dispatchEvent(new PointerEvent('pointerleave'))`,"Dam|Example Boxer|Grandparent|Offspring|Shared sire",5)
+	// A descendant highlights only the lineage to the selected dog.
+	checkHover(`document.querySelectorAll('.pedigree-node').forEach(x=>{if(x.querySelector('.pedigree-name').textContent==='Offspring')x.dispatchEvent(new PointerEvent('pointerenter'))})`,"Example Boxer|Offspring",1)
+	checkHover(`card.dispatchEvent(new PointerEvent('pointerenter'));card.dispatchEvent(new PointerEvent('pointerleave'))`,"Dam|Example Boxer|Grandparent|Offspring|Shared sire",5)
 
 	var clicked bool
 	e=b.evaluate(ctx,`(()=>{const button=document.querySelector('.pedigree-fullscreen-button'),viewport=document.querySelector('.pedigree-viewport');window.__normalGraph={width:viewport.clientWidth,height:viewport.clientHeight,zoom:document.querySelector('.pedigree-controls .actions .help').textContent};button.click();return true})()`,&clicked)
 	if e!=nil||!clicked{t.Fatalf("fullscreen button click failed: %v",e)}
 	e=b.wait(ctx,func()(bool,error){
 		var ready bool
-		err:=b.evaluate(ctx,`(()=>{const container=document.querySelector('#pedigree-graph-result'),viewport=document.querySelector('.pedigree-viewport'),canvas=document.querySelector('.pedigree-edges'),button=document.querySelector('.pedigree-fullscreen-button'),frame=document.querySelector('.pedigree-frame').getBoundingClientRect(),r=container.getBoundingClientRect(),b=button.getBoundingClientRect(),normal=window.__normalGraph;return container.classList.contains('pedigree-fullscreen')&&r.left===0&&r.top===0&&Math.abs(r.width-innerWidth)<2&&Math.abs(r.height-innerHeight)<2&&viewport.clientWidth>normal.width&&viewport.clientHeight>normal.height&&canvas.width===viewport.clientWidth&&canvas.height===viewport.clientHeight&&button.getAttribute('aria-pressed')==='true'&&button.getAttribute('aria-label')==='Exit full screen'&&b.right<=frame.right&&b.bottom<=frame.bottom&&frame.right-b.right<64&&frame.bottom-b.bottom<64&&document.body.classList.contains('pedigree-fullscreen-active')&&document.querySelector('.sidebar').inert&&document.querySelector('.pedigree-controls .actions .help').textContent===normal.zoom&&document.querySelectorAll('.pedigree-node').length===5&&document.querySelector('#pedigree-highlight-path').checked})()`,&ready)
+		err:=b.evaluate(ctx,`(()=>{const container=document.querySelector('#pedigree-graph-result'),viewport=document.querySelector('.pedigree-viewport'),canvas=document.querySelector('.pedigree-edges'),button=document.querySelector('.pedigree-fullscreen-button'),frame=document.querySelector('.pedigree-frame').getBoundingClientRect(),r=container.getBoundingClientRect(),b=button.getBoundingClientRect(),normal=window.__normalGraph;return container.classList.contains('pedigree-fullscreen')&&r.left===0&&r.top===0&&Math.abs(r.width-innerWidth)<2&&Math.abs(r.height-innerHeight)<2&&viewport.clientWidth>normal.width&&viewport.clientHeight>normal.height&&canvas.width===viewport.clientWidth&&canvas.height===viewport.clientHeight&&button.getAttribute('aria-pressed')==='true'&&button.getAttribute('aria-label')==='Exit full screen'&&b.right<=frame.right&&b.bottom<=frame.bottom&&frame.right-b.right<64&&frame.bottom-b.bottom<64&&document.body.classList.contains('pedigree-fullscreen-active')&&document.querySelector('.sidebar').inert&&document.querySelector('.pedigree-controls .actions .help').textContent===normal.zoom&&document.querySelectorAll('.pedigree-node').length===5&&!document.querySelector('#pedigree-highlight-path')})()`,&ready)
 		if transientCDPContext(err){return false,nil};return ready,err
 	})
 	if e!=nil{t.Fatalf("pedigree did not fill browser window: %v",e)}
+	checkHover(`card.dispatchEvent(new PointerEvent('pointerenter'))`,"Dam|Example Boxer|Grandparent|Shared sire",4)
+	checkHover(`card.dispatchEvent(new PointerEvent('pointerleave'))`,"Dam|Example Boxer|Grandparent|Offspring|Shared sire",5)
 	e=b.evaluate(ctx,`(()=>{document.querySelector('.pedigree-fullscreen-button').click();return true})()`,&clicked)
 	if e!=nil||!clicked{t.Fatalf("exit fullscreen click failed: %v",e)}
 	normalView:=func()(bool,error){
@@ -139,7 +141,7 @@ func TestPedigreeGraphBrowserRenderedUI(t *testing.T) {
 	if e!=nil||!submitted{t.Fatalf("generation controls failed: %v",e)}
 	e=b.wait(ctx,func()(bool,error){
 		var ready bool
-		err:=b.evaluate(ctx,`location.hash==='#pedigree/1?up=0&down=0'&&document.querySelectorAll('.pedigree-node').length===1&&!!document.querySelector('.pedigree-node.selected')&&document.querySelector('#pedigree-highlight-path').checked&&!document.querySelector('#pedigree-graph-result').classList.contains('pedigree-fullscreen')&&!document.body.classList.contains('pedigree-fullscreen-active')&&!document.querySelector('.sidebar').inert`,&ready)
+		err:=b.evaluate(ctx,`location.hash==='#pedigree/1?up=0&down=0'&&document.querySelectorAll('.pedigree-node').length===1&&!!document.querySelector('.pedigree-node.selected')&&!document.querySelector('#pedigree-highlight-path')&&!document.querySelector('#pedigree-graph-result').classList.contains('pedigree-fullscreen')&&!document.body.classList.contains('pedigree-fullscreen-active')&&!document.querySelector('.sidebar').inert`,&ready)
 		if transientCDPContext(err){return false,nil}
 		return ready,err
 	})
