@@ -519,3 +519,18 @@ test('manual merge preview requires conflicting choices and shows evidence', () 
   assert.match(html, /data-token="abc"/);
   assert.match(html, /#merge-dog\/8\/4/);
 });
+
+test('overview shows only sixteen compact root rows without root actions', () => {
+  const {run} = fixture(() => { throw Error('unexpected network request'); });
+  const html = run(`rootOverviewTable(Array.from({length:20},(_,i)=>({dog_id:i+1,name:'Root '+(i+1),ancestors:true,ancestor_limit:3,missing_ancestors_only:true,enabled:true})))`);
+  assert.equal((html.match(/<tbody>[\s\S]*?<\/tbody>/)[0].match(/<tr>/g)||[]).length,16);
+  assert.match(html,/Root 16</);
+  assert.doesNotMatch(html,/Root 17</);
+  assert.match(html,/3 generations \(missing only\)/);
+  assert.doesNotMatch(html,/<button|data-edit|data-refresh|data-remove-root/);
+  const management=run("rootCards([{dog_id:1,name:'Root & dog',ancestors:true,ancestor_limit:0,missing_ancestors_only:true,enabled:true}])");
+  assert.match(management,/data-remove-root="1"/);
+  assert.match(management,/data-root-name="Root &amp; dog"/);
+  assert.match(management,/data-edit="1"/);
+  assert.match(management,/data-refresh="1"/);
+});

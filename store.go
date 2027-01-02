@@ -324,11 +324,11 @@ func validateRoot(r Root) error {
 }
 func scanRoot(s interface{ Scan(...any) error }) (Root, error) {
 	var r Root
-	e := s.Scan(&r.DogID, &r.Ancestors, &r.AncestorLimit, &r.Offspring, &r.OffspringLimit, &r.OffspringAncestors, &r.Enabled, &r.RefreshHours, &r.Run, &r.NextRun, &r.Name)
+	e := s.Scan(&r.DogID, &r.Ancestors, &r.AncestorLimit, &r.MissingAncestorsOnly, &r.Offspring, &r.OffspringLimit, &r.OffspringAncestors, &r.Enabled, &r.RefreshHours, &r.Run, &r.NextRun, &r.Name)
 	return r, e
 }
 
-const rootCols = "r.dog_id,r.ancestors,r.ancestor_limit,r.offspring,r.offspring_limit,r.offspring_ancestors,r.enabled,r.refresh_hours,r.run,r.next_run,d.name"
+const rootCols = "r.dog_id,r.ancestors,r.ancestor_limit,r.missing_ancestors_only,r.offspring,r.offspring_limit,r.offspring_ancestors,r.enabled,r.refresh_hours,r.run,r.next_run,d.name"
 
 func getRoot(ctx context.Context, q querier, id int64) (Root, error) {
 	return scanRoot(q.QueryRowContext(ctx, "SELECT "+rootCols+" FROM roots r JOIN dogs d ON d.id=r.dog_id WHERE r.dog_id=$1", id))
@@ -337,7 +337,7 @@ func putRoot(ctx context.Context, tx *sql.Tx, r Root) error {
 	if e := validateRoot(r); e != nil {
 		return e
 	}
-	_, e := tx.ExecContext(ctx, `INSERT INTO roots(dog_id,ancestors,ancestor_limit,offspring,offspring_limit,offspring_ancestors,enabled,refresh_hours) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(dog_id) DO UPDATE SET ancestors=EXCLUDED.ancestors,ancestor_limit=EXCLUDED.ancestor_limit,offspring=EXCLUDED.offspring,offspring_limit=EXCLUDED.offspring_limit,offspring_ancestors=EXCLUDED.offspring_ancestors,enabled=EXCLUDED.enabled,refresh_hours=EXCLUDED.refresh_hours,next_run=now(),run=roots.run+1`, r.DogID, r.Ancestors, r.AncestorLimit, r.Offspring, r.OffspringLimit, r.OffspringAncestors, r.Enabled, r.RefreshHours)
+	_, e := tx.ExecContext(ctx, `INSERT INTO roots(dog_id,ancestors,ancestor_limit,missing_ancestors_only,offspring,offspring_limit,offspring_ancestors,enabled,refresh_hours) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(dog_id) DO UPDATE SET ancestors=EXCLUDED.ancestors,ancestor_limit=EXCLUDED.ancestor_limit,missing_ancestors_only=EXCLUDED.missing_ancestors_only,offspring=EXCLUDED.offspring,offspring_limit=EXCLUDED.offspring_limit,offspring_ancestors=EXCLUDED.offspring_ancestors,enabled=EXCLUDED.enabled,refresh_hours=EXCLUDED.refresh_hours,next_run=now(),run=roots.run+1`, r.DogID, r.Ancestors, r.AncestorLimit, r.MissingAncestorsOnly, r.Offspring, r.OffspringLimit, r.OffspringAncestors, r.Enabled, r.RefreshHours)
 	return e
 }
 func enqueue(ctx context.Context, q querier, r Root, dog int64, direction string, depth int) error {

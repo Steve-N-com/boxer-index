@@ -88,6 +88,10 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		return e
 	}
 	r, e := getRoot(ctx, w.DB, j.RootID)
+	if errors.Is(e, sql.ErrNoRows) {
+		l.Info("indexing job skipped", "reason", "root removed")
+		return nil
+	}
 	if e != nil {
 		return e
 	}
@@ -101,9 +105,9 @@ func (w Worker) process(ctx context.Context, j Job) error {
 	if isUp {
 		ancestorScope, e = w.ancestorSourceScope(ctx, w.DB)
 		if e != nil { return e }
-		// The explicitly selected root is always refreshed. Other upward
-		// jobs may stop before making any external source requests.
-		if j.Direction != "up" || j.Depth > 0 {
+		// Normal mode always refreshes the root; missing-only mode also
+		// checks the root before looking up any sources.
+		if r.MissingAncestorsOnly || j.Direction != "up" || j.Depth > 0 {
 			reused, err := w.reuseAncestor(ctx, j, ancestorScope)
 			if err != nil { return err }
 			if reused { return nil }
@@ -203,6 +207,7 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		return e
 	}
 	current, e := getRoot(ctx, tx, j.RootID)
+	if errors.Is(e, sql.ErrNoRows) { return nil }
 	if e != nil {
 		return e
 	}
@@ -375,6 +380,7 @@ func (w Worker) process(ctx context.Context, j Job) error {
 		return e
 	}
 	current, e = getRoot(ctx, tx, j.RootID)
+	if errors.Is(e, sql.ErrNoRows) { return nil }
 	if e != nil {
 		return e
 	}

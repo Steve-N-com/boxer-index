@@ -38,6 +38,7 @@ type Root struct {
 	DogID              int64     `json:"dog_id"`
 	Ancestors          bool      `json:"ancestors"`
 	AncestorLimit      int       `json:"ancestor_limit"`
+	MissingAncestorsOnly bool     `json:"missing_ancestors_only"`
 	Offspring          bool      `json:"offspring"`
 	OffspringLimit     int       `json:"offspring_limit"`
 	OffspringAncestors bool      `json:"offspring_ancestors"`

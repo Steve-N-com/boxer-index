@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 )
@@ -100,7 +101,7 @@ func invalidateAncestorSearch(ctx context.Context, q querier, dogID int64) error
 	return err
 }
 
-// The explicitly selected root always refreshes. A recently indexed ancestor
+// In normal mode the explicitly selected root always refreshes. A recently indexed ancestor
 // never needs another network search just to traverse its saved parent links.
 // Prune the whole branch when its requested depth is fresh; otherwise queue
 // only its existing parents, which will independently check their freshness.
@@ -114,6 +115,7 @@ func (w Worker) reuseAncestor(ctx context.Context, j Job, scope string) (bool, e
 		return false, err
 	}
 	current, err := getRoot(ctx, tx, j.RootID)
+	if errors.Is(err, sql.ErrNoRows) { return true, nil }
 	if err != nil {
 		return false, err
 	}
@@ -126,6 +128,28 @@ func (w Worker) reuseAncestor(ctx context.Context, j Job, scope string) (bool, e
 	}
 	if !active {
 		return true, nil
+	}
+	// Missing-only mode deliberately ignores freshness: even a recently
+	// searched incomplete pedigree needs another lookup. Follow every saved
+	// branch, including when a missing-parent search later fails. Never
+	// enqueue parents outside the original generation limit.
+	if current.MissingAncestorsOnly {
+		d, err := dogByID(ctx, tx, j.DogID)
+		if err != nil { return false, err }
+		if remainingAncestorDepth(current,j) != 0 {
+			for _, parent := range []*int64{d.SireID,d.DamID} {
+				if parent != nil {
+					if err = enqueue(ctx,tx,current,*parent,j.Direction,j.Depth+1); err != nil { return false,err }
+				}
+			}
+		}
+		if d.SireID == nil || d.DamID == nil {
+			return false, tx.Commit()
+		}
+		if _,err = tx.ExecContext(ctx,"UPDATE jobs SET state='done',error='Both parents already known; reused saved parent links',lease_until=NULL,updated_at=now() WHERE id=$1 AND attempts=$2 AND state='running'",j.ID,j.Attempts); err != nil { return false,err }
+		if err = tx.Commit(); err != nil { return false,err }
+		logger(ctx).Info("ancestor lookup skipped", "reason","both parents already known","remaining_generations",remainingAncestorDepth(current,j))
+		return true,nil
 	}
 	// Recheck the revision under the lock: imports or changed settings can
 	// invalidate a cache hit between job claim and this transaction.
