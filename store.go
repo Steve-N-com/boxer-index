@@ -73,6 +73,11 @@ func idsFor(ctx context.Context, q querier, query string, args ...any) ([]int64,
 
 // Find existing canonical identities without changing any data. Used both
 // by normal resolution and by the explicit candidate review.
+func stableProfilePrefix(source,id string)string{
+ switch source{case wdSource:return wdStableID(id);case baSource:return baStableID(id)}
+ return ""
+}
+
 func identityOwners(ctx context.Context,q querier,source string,r Ref)(map[int64]bool,error){
 	set := map[int64]bool{}
 	add := func(ids []int64) {
@@ -83,8 +88,8 @@ func identityOwners(ctx context.Context,q querier,source string,r Ref)(map[int64
 	if source != "" && r.ID != "" {
 		var ids []int64
 		var e error
-		if source==wdSource && wdStableID(r.ID)!="" {
-			ids,e=idsFor(ctx,q,"SELECT DISTINCT dog_id FROM observations WHERE source=$1 AND split_part(source_id,'/',1)=$2",source,wdStableID(r.ID))
+		if stable:=stableProfilePrefix(source,r.ID);stable!="" {
+			ids,e=idsFor(ctx,q,"SELECT DISTINCT dog_id FROM observations WHERE source=$1 AND split_part(source_id,'/',1)=$2",source,stable)
 		}else{
 			ids,e=idsFor(ctx,q,"SELECT dog_id FROM observations WHERE source=$1 AND source_id=$2",source,r.ID)
 		}

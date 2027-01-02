@@ -295,12 +295,14 @@ func (a App) detail(w http.ResponseWriter, r *http.Request) {
 	}
 	wdID,e:=wdSeed(ctx,a.DB,id)
 	if e!=nil{a.fail(w,e);return}
+	baID,e:=baSeed(ctx,a.DB,id)
+	if e!=nil{a.fail(w,e);return}
 	var pendingConflicts int64
 	if e = a.DB.QueryRowContext(ctx, "SELECT count(*) FROM conflicts WHERE dog_id=$1 AND NOT resolved", id).Scan(&pendingConflicts); e != nil {
 		a.fail(w, e)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"pending_conflicts": pendingConflicts, "working_dog_url":wdProfileURL(wdID),"centrale_canine_url": sccURL, "chiens_de_france_url": cdfURL, "dutch_dog_data_url": seedURL, "dog": d, "parents": parents, "children": children, "observations": observations, "source_locations": locations, "root": root})
+	writeJSON(w, 200, map[string]any{"pending_conflicts": pendingConflicts, "breed_archive_url":baProfileURL(baID), "working_dog_url":wdProfileURL(wdID),"centrale_canine_url": sccURL, "chiens_de_france_url": cdfURL, "dutch_dog_data_url": seedURL, "dog": d, "parents": parents, "children": children, "observations": observations, "source_locations": locations, "root": root})
 }
 func (a App) roots(w http.ResponseWriter, r *http.Request) {
 	rows, e := a.DB.QueryContext(r.Context(), "SELECT "+rootCols+" FROM roots r JOIN dogs d ON d.id=r.dog_id ORDER BY d.name")
@@ -332,6 +334,7 @@ func (a App) saveRoot(w http.ResponseWriter, r *http.Request) {
 		CDFURL *string `json:"chiens_de_france_url"`
 		SCCURL *string `json:"centrale_canine_url"`
 		WDURL *string `json:"working_dog_url"`
+		BAURL *string `json:"breed_archive_url"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -364,6 +367,11 @@ func (a App) saveRoot(w http.ResponseWriter, r *http.Request) {
 	if in.WDURL!=nil&&strings.TrimSpace(*in.WDURL)!=""{
 		wdID=wdPathID(*in.WDURL,false)
 		if wdID==""{problem(w,400,"Enter a Working-Dog profile URL: https://en.working-dog.com/dogs-details/<id>/<name>");return}
+	}
+	baID:=""
+	if in.BAURL!=nil&&strings.TrimSpace(*in.BAURL)!=""{
+		baID=baPathID(*in.BAURL,false)
+		if baID==""{problem(w,400,"Enter a Breed Archive Boxer profile URL: https://boxer.breedarchive.com/animal/view/<name>-<uuid>");return}
 	}
 	if e := validateRoot(in.Root); e != nil {
 		problem(w, 400, e.Error())
@@ -403,6 +411,7 @@ func (a App) saveRoot(w http.ResponseWriter, r *http.Request) {
 		{in.CDFURL, cdfSource, cdfID},
 		{in.SCCURL, sccSource, sccID},
 		{in.WDURL, wdSource, wdID},
+		{in.BAURL, baSource, baID},
 	} {
 		if seed.provided == nil {
 			continue

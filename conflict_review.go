@@ -154,8 +154,8 @@ func reviewAnchor(ctx context.Context,q querier,dog int64, source string,r Ref) 
  if source=="" || r.ID=="" {return false,nil}
  var ids []int64
  var e error
- if source==wdSource&&wdStableID(r.ID)!=""{
-  ids,e=idsFor(ctx,q,`SELECT dog_id FROM observations WHERE source=$1 AND split_part(source_id,'/',1)=$2 UNION SELECT dog_id FROM registrations WHERE registry=$3 AND number=$4 AND $3<>'' AND $4<>''`,source,wdStableID(r.ID),normalize(r.Registry),normalize(r.Registration))
+ if stable:=stableProfilePrefix(source,r.ID);stable!=""{
+  ids,e=idsFor(ctx,q,`SELECT dog_id FROM observations WHERE source=$1 AND split_part(source_id,'/',1)=$2 UNION SELECT dog_id FROM registrations WHERE registry=$3 AND number=$4 AND $3<>'' AND $4<>''`,source,stable,normalize(r.Registry),normalize(r.Registration))
  }else{
   ids,e=idsFor(ctx,q,`SELECT dog_id FROM observations WHERE source=$1 AND source_id=$2 UNION SELECT dog_id FROM registrations WHERE registry=$3 AND number=$4 AND $3<>'' AND $4<>''`,source,r.ID,normalize(r.Registry),normalize(r.Registration))
  }

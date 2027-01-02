@@ -285,6 +285,7 @@ func matches(d Dog, r Ref, source string, ids map[string]map[string]bool) bool {
 	}
 	// Working-Dog numeric IDs are stable across slug and secondary-registration observations.
 	if source==wdSource&&wdAnchor(r.ID,ids[source]){return true}
+	if source==baSource&&baAnchor(r.ID,ids[source]){return true}
 	// Both UK clubs publish the same linked Northern show-dog ID.
 	if other:=ukOtherSource(source);other!=""&&strings.HasPrefix(r.ID,"dog:")&&ids[other][r.ID]&&sameName(d,r){return true}
 	if source == "boxeren" && boxerenAliasMatch(d, r) { return true }
@@ -301,7 +302,7 @@ func exactCandidates(d Dog, records []Sourced, ids map[string]map[string]bool) (
 			continue
 		}
 		seen[k] = true
-		anchor := s.Record.ID != "" && ids[s.Source][s.Record.ID]
+		anchor := s.Record.ID != "" && ids[s.Source][s.Record.ID] || s.Source==baSource&&baAnchor(s.Record.ID,ids[s.Source])
 		for _, reg := range d.Registrations {
 			if k := registrationKey(reg); k != "" && k == registrationKey(s.Record.Ref) {
 				anchor = true

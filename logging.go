@@ -104,7 +104,7 @@ func registryOperation(path string) string {
 	case strings.Contains(p,"offspring")||strings.Contains(p,"descendance"):return "offspring"
 	case strings.Contains(p,"search")||strings.Contains(p,"recherche")||p=="/chiens":return "search"
 	case strings.Contains(p,"affiche_"):return "listing"
-	case strings.Contains(p,"pedigree")||strings.Contains(p,"details")||strings.Contains(p,"chien/")||strings.Contains(p,"hund.php"):return "profile"
+	case strings.Contains(p,"pedigree")||strings.Contains(p,"details")||strings.Contains(p,"chien/")||strings.Contains(p,"hund.php")||strings.HasPrefix(p,baDetails):return "profile"
 	default:return "page"
 	}
 }

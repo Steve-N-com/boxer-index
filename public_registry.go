@@ -37,7 +37,7 @@ var registryDirectory = []RegistryInfo{
 	{ID: "boxeren", Name: "Boxeren.dk", URL: "https://database.boxeren.dk/search.php", Capability: "Name search, ancestors and offspring"},
 	{ID: "boxer-klubben", Name: "Boxer-klubben (Denmark)", URL: "https://www.boxer-klubben.dk/boxer/avlsdatabase/default.asp", Capability: "Registration lookup, ancestors and linked offspring"},
 	{ID: "dutch-dog-data", Name: "Dutch Dog Data", URL: "https://www.dutchdogdata.nl/home", Capability: "Name and registration search, linked ancestors and listed offspring"},
-	{ID: "breed-archive", Name: "The Breed Archive", URL: "https://boxer.breedarchive.com/home/index", Capability: "Not enabled: terms prohibit bots"},
+	{ID: baSource, Name: "The Breed Archive", URL: baOrigin+baHome, Capability: "Experimental Chromium name/registration search, direct parents and verified offspring; written permission required; live interface unverified", TermsURL: baTerms},
 	{ID: "pedigree-database", Name: "Pedigree Database", URL: "https://www.pedigreedatabase.com/boxer/search.html", Capability: "Not enabled: written permission required"},
 	{ID: "pedigree-online", Name: "Pedigree Online", URL: "https://dogs.pedigreeonline.com/breeds/boxer", Capability: "Experimental Chromium name/registration search, ancestors and offspring; written permission required", TermsURL: "https://dogs.pedigreeonline.com/terms"},
 	{ID: "pedigree-database-com", Name: "Pedigree-database.com", URL: "https://pedigree-database.com/boxer", Capability: "Not implemented: permission and interface unverified"},
@@ -92,6 +92,11 @@ func configureRegistries(db *sql.DB, pacing sourcePacing, value string) ([]*Publ
 			index, origin, gateID = 1, "https://www.boxer-klubben.dk", 3
 		case dutchSource:
 			index, origin, gateID = 2, dutchOrigin, 4
+		case baSource:
+			if os.Getenv("BREED_ARCHIVE_AUTHORISED")!="true"{
+				return nil,nil,errors.New("Breed Archive terms prohibit automated retrieval; set BREED_ARCHIVE_AUTHORISED=true only after obtaining written permission")
+			}
+			index,origin,gateID=3,baOrigin,17
 		case pedigreeOnlineSource:
 			if os.Getenv("PEDIGREE_ONLINE_AUTHORISED") != "true" {
 				return nil, nil, errors.New("Pedigree Online terms restrict automated retrieval; set PEDIGREE_ONLINE_AUTHORISED=true only after obtaining written permission")
@@ -538,6 +543,7 @@ func (s *PublicRegistry) lookup(ctx context.Context, d Dog, ids map[string]map[s
 	}
 	switch s.Info.ID {
 	case wdSource:return s.wdLookup(ctx,d,ids,children)
+	case baSource:return s.baLookup(ctx,d,ids,children)
 	case cediaSource,afExhibitionSource,sccExpoSource:return s.exhibitionLookup(ctx,d,ids,children)
 	case breederSource:return s.breederLookup(ctx,d,ids,children)
 	case ibcSource:return s.ibcLookup(ctx,d,ids,children)
