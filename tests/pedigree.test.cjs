@@ -66,38 +66,33 @@ test('generation selections are included in re-centered links',()=>{
   assert.equal(vm.runInContext('pedigree.href(14,0,9)',context),'#pedigree/14?up=0&down=9');
 });
 
-function assertHighlight(graph,id,pathMode,expectedNodes,expectedEdges){
-  const result=highlight(graph,id,pathMode);
+function assertHighlight(graph,id,expectedNodes,expectedEdges){
+  const result=highlight(graph,id);
   assert.deepEqual([...result.nodes].sort((a,b)=>a-b),expectedNodes);
   assert.deepEqual([...result.edges].map(e=>[e.parent_id,e.child_id].join('>')).sort(),expectedEdges.sort());
 }
-test('default highlight includes only direct parents and children',()=>{
+test('default ancestor hover includes every lineage, excluding side branches',()=>{
   const graph=layout(fixture);
-  assertHighlight(graph,4,false,[2,4,5],['4>2','4>5']);
-  assertHighlight(graph,7,false,[1,7,9,10],['1>7','7>9','7>10']);
-});
-test('ancestor path highlight includes every lineage, excluding side branches',()=>{
-  const graph=layout(fixture);
-  assertHighlight(graph,4,true,[1,2,3,4,5],['4>2','4>5','2>1','2>3','5>3','3>1']);
+  assertHighlight(graph,4,[1,2,3,4,5],['4>2','4>5','2>1','2>3','5>3','3>1']);
   // A direct parent can also be an ancestor via a longer directed route.
-  assertHighlight(graph,2,true,[1,2,3],['2>1','2>3','3>1']);
-  assertHighlight(graph,3,true,[1,3],['3>1']);
+  assertHighlight(graph,2,[1,2,3],['2>1','2>3','3>1']);
+  assertHighlight(graph,3,[1,3],['3>1']);
 });
 test('descendant path highlight includes every lineage, excluding side branches',()=>{
   const graph=layout(fixture);
-  assertHighlight(graph,9,true,[1,7,8,9],['1>7','1>8','7>9','8>9']);
-  assertHighlight(graph,7,true,[1,7],['1>7']);
+  assertHighlight(graph,9,[1,7,8,9],['1>7','1>8','7>9','8>9']);
+  assertHighlight(graph,7,[1,7],['1>7']);
 });
 test('routes must not reverse direction or bypass the selected dog',()=>{
   const graph=layout({...fixture,edges:[...fixture.edges,{parent_id:2,child_id:7,role:'sire'}]});
-  assertHighlight(graph,4,true,[1,2,3,4,5],['4>2','4>5','2>1','2>3','5>3','3>1']);
-  assertHighlight(graph,9,true,[1,7,8,9],['1>7','1>8','7>9','8>9']);
-  assertHighlight(graph,3,true,[1,3],['3>1']);
-  assertHighlight(graph,7,true,[1,7],['1>7']);
+  assertHighlight(graph,4,[1,2,3,4,5],['4>2','4>5','2>1','2>3','5>3','3>1']);
+  assertHighlight(graph,9,[1,7,8,9],['1>7','1>8','7>9','8>9']);
+  assertHighlight(graph,3,[1,3],['3>1']);
+  assertHighlight(graph,7,[1,7],['1>7']);
 });
 test('descendant with a direct link and a longer lineage highlights both',()=>{
   const graph=layout({...fixture,edges:[...fixture.edges,{parent_id:1,child_id:9,role:'sire'}]});
-  assertHighlight(graph,9,true,[1,7,8,9],['1>9','1>7','1>8','7>9','8>9']);
+  assertHighlight(graph,9,[1,7,8,9],['1>9','1>7','1>8','7>9','8>9']);
 });
 test('directed traversal matches exhaustive path searches on small DAGs',()=>{
   // All 1024 DAGs on five ordered vertices, including disconnected
@@ -121,7 +116,7 @@ test('directed traversal matches exhaustive path searches on small DAGs',()=>{
       }
       walk(id,3,[id],[]);
       if(id!==3)walk(3,id,[3],[]);
-      assertHighlight(graph,id,true,[...expectedNodes].sort((a,b)=>a-b),
+      assertHighlight(graph,id,[...expectedNodes].sort((a,b)=>a-b),
         [...expectedEdges].map(e=>e.parent_id+'>'+e.child_id));
     }
   }
@@ -130,16 +125,16 @@ test('all paths remain bounded for the largest supported pedigree',()=>{
   const ids=Array.from({length:1500},(_,i)=>i+1);
   const graph={root:{id:1},nodes:new Map(ids.map(id=>[id,{id}])),
     paths:ids.slice(1).map(id=>({parent_id:id-1,child_id:id,role:'sire'}))};
-  const result=highlight(graph,1500,true);
+  const result=highlight(graph,1500);
   assert.equal(result.nodes.size,1500);
   assert.equal(result.edges.size,1499);
 });
 test('path highlight handles the selected dog, disconnected dogs and clearing',()=>{
   const graph=layout({...fixture,nodes:[...fixture.nodes,{id:11,name:'Disconnected',ancestor_depth:1}]});
-  assertHighlight(graph,1,true,[1],[]);
-  assertHighlight(graph,11,true,[11],[]);
-  assertHighlight(graph,null,true,[],[]);
-  assertHighlight(graph,999,true,[],[]);
+  assertHighlight(graph,1,[1],[]);
+  assertHighlight(graph,11,[11],[]);
+  assertHighlight(graph,null,[],[]);
+  assertHighlight(graph,999,[],[]);
 });
 
 test('both parent roles are solid for adjacent rows and dashed across multiple generations',()=>{

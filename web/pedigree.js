@@ -2,7 +2,7 @@
 
 const pedigree=(()=>{
  const CARD_W=224,CARD_H=100,COL_GAP=38,ROW_GAP=86,MARGIN=60;
- let selectedUp=3,selectedDown=2,highlightPath=false,cleanup=null;
+ let selectedUp=3,selectedDown=2,cleanup=null,rememberFullscreen=false;
 
  // A layered DAG, not a binary tree. A dog has one node regardless of how
  // many paths reach it. Longest in-view paths determine vertical placement
@@ -107,16 +107,10 @@ const pedigree=(()=>{
   return index;
  }
 
- function highlightGraph(graph,id,pathMode=false){
+ function highlightGraph(graph,id){
   const nodes=new Set(),edges=new Set();
   if(id===null||!graph.nodes.has(id))return {nodes,edges};
   nodes.add(id);
-  if(!pathMode){
-   for(const e of graph.paths)if(e.parent_id===id||e.child_id===id){
-    edges.add(e);nodes.add(e.parent_id);nodes.add(e.child_id);
-   }
-   return {nodes,edges};
-  }
   const root=graph.root.id;
   if(id===root)return {nodes,edges};
   const {children,parents,ancestors,descendants}=pathIndex(graph);
@@ -178,10 +172,6 @@ const pedigree=(()=>{
    const item=makeEl('span','pedigree-legend-item');item.append(makeEl('i',cls),document.createTextNode(label));legend.append(item);
   }
   const tools=makeEl('div','actions');
-  const highlightOption=makeEl('label','check');
-  const highlightInput=makeEl('input');highlightInput.type='checkbox';highlightInput.id='pedigree-highlight-path';highlightInput.checked=highlightPath;
-  highlightOption.append(highlightInput,document.createTextNode('Highlight all paths to selected dog'));
-  tools.append(highlightOption);
   const zoomLabel=makeEl('span','help');
   const button=(label,action)=>{const b=makeEl('button','secondary',label);b.type='button';b.addEventListener('click',action);tools.append(b);return b};
   controls.append(legend,tools);
@@ -229,12 +219,11 @@ const pedigree=(()=>{
   function schedule(){if(!stopped&&!raf)raf=window.requestAnimationFrame(paint)}
   function highlight(id){
    active=id;
-   const related=highlightGraph(graph,id,highlightPath);
+   const related=highlightGraph(graph,id);
    highlightedEdges=related.edges;
    for(const [key,card] of cards)card.classList.toggle('pedigree-dimmed',id!==null&&!related.nodes.has(key));
    schedule();
   }
-  highlightInput.addEventListener('change',()=>{highlightPath=highlightInput.checked;highlight(active)});
   for(const n of graph.nodes.values()){
    const isRoot=n.id===root.id,card=makeEl('div','pedigree-node'+(isRoot?' selected':''));
    card.style.left=n.x+'px';card.style.top=n.y+'px';card.style.width=CARD_W+'px';card.style.height=CARD_H+'px';
@@ -280,11 +269,12 @@ const pedigree=(()=>{
    iconPath.setAttribute('d',fullscreen?'M3 9h6V3 M21 9h-6V3 M3 15h6v6 M21 15h-6v6':'M9 3H3v6 M15 3h6v6 M3 15v6h6 M21 15v6h-6');
   }
   function toggleFullscreen(value){
-   if(fullscreen===value)return;
+   if(stopped||fullscreen===value)return;
    // Keep the graph's current zoom and logical center, not its old pixel
    // scroll offsets, when the viewport changes dimensions.
    const focus={x:(viewport.scrollLeft+viewport.clientWidth/2-originX)/scale,y:(viewport.scrollTop+viewport.clientHeight/2-originY)/scale};
    fullscreen=value;
+   rememberFullscreen=value;
    if(fullscreen){
     pageScroll={x:window.scrollX,y:window.scrollY};
     // Keep keyboard focus inside the expanded visualization. Only inert
@@ -320,10 +310,14 @@ const pedigree=(()=>{
   });
   viewport.addEventListener('pointermove',ev=>{if(drag){viewport.scrollLeft=drag.left+drag.x-ev.clientX;viewport.scrollTop=drag.top+drag.y-ev.clientY}});
   for(const event of ['pointerup','pointercancel','lostpointercapture'])viewport.addEventListener(event,()=>{drag=null;viewport.classList.remove('dragging')});
-  container.replaceChildren(controls,frame,makeEl('p','help','Scroll or drag the background to pan. Select a dog name for details; use ◎ to center the graph on that dog. Hover or focus a dog to highlight its direct connections, or enable path highlighting to trace every ancestor-to-descendant lineage connecting it to the selected dog. Use the bottom-right button to expand or restore the visualization.'));
+  container.replaceChildren(controls,frame,makeEl('p','help','Scroll or drag the background to pan. Select a dog name for details; use ◎ to center the graph on that dog. Hover or focus a dog to highlight every directed ancestor-to-descendant path connecting it to the selected dog. Use the bottom-right button to expand or restore the visualization.'));
   const observer=new ResizeObserver(schedule);observer.observe(viewport);
+  // Restore fullscreen before calculating the new dog's initial zoom, so
+  // the graph fits the expanded viewport rather than the old normal view.
+  if(rememberFullscreen)toggleFullscreen(true);
   const initial=Math.min(1,(viewport.clientWidth-12)/graph.width,(viewport.clientHeight-12)/graph.height);
   if(initial>=.65)fit();else setZoom(.85,{x:root.x+CARD_W/2,y:root.y+CARD_H/2});
+  if(fullscreen)viewport.focus({preventScroll:true});
   return ()=>{
    if(fullscreen)toggleFullscreen(false);
    document.removeEventListener('keydown',onFullscreenKey);
@@ -373,8 +367,15 @@ const pedigree=(()=>{
    const d=makeEl('a','link',root.name);d.href='#dog/'+Number(root.id);
    summary.append(d,makeEl('span','help',data.nodes.length+' unique dogs · '+data.edges.length+' parent-child connections · '+data.nodes.filter(n=>n.ancestor_depth).length+' ancestors · '+data.nodes.filter(n=>n.offspring_depth).length+' offspring'));
    cleanup=drawGraph($('#pedigree-graph-result'),data,p);
-  }catch(e){if(token===viewToken)$('#pedigree-graph-result').textContent=e.message}
+  }catch(e){if(token===viewToken){rememberFullscreen=false;$('#pedigree-graph-result').textContent=e.message}}
  }
- function dispose(){if(cleanup){cleanup();cleanup=null}}
+ function dispose(nextHash=''){
+  // Keep the user's choice across dog-to-dog navigation and generation
+  // changes, including while a graph request is still in flight. Teardown
+  // always releases the old DOM's inert state, body scroll lock and events.
+  const restore=rememberFullscreen&&nextHash.startsWith('pedigree/')&&parse(nextHash).id!==0;
+  if(cleanup){cleanup();cleanup=null}
+  rememberFullscreen=restore;
+ }
  return {layoutGraph,edgeDash,highlightGraph,page,mount,dispose,href};
 })();
