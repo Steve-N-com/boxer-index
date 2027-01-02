@@ -290,10 +290,41 @@ function reviewCard(c){
  const choice=c.field&&c.token?'<div class="actions review-actions">'+(options.length&&c.current?valueButton(0,'Keep indexed value'):'<button class="secondary" data-review="'+c.id+'" data-choice="current" data-token="'+esc(c.token)+'">Keep indexed value</button>')+(c.can_keep_source?'<button class="secondary" data-review="'+c.id+'" data-choice="current_with_source" data-token="'+esc(c.token)+'">Keep indexed value + add source link</button>':'')+(options.length?'':c.can_accept?'<button class="primary" data-review="'+c.id+'" data-choice="incoming" data-token="'+esc(c.token)+'">Use '+esc(c.source)+' value</button>':'<span class="help">Changing to this value is not safe without additional identity evidence.</span>')+'</div>':'<div class="actions"><button class="secondary" data-ack="'+c.id+'">Dismiss without changing data</button></div>';
  return '<article class="conflict"><h3>'+esc(field||c.reason)+'</h3><div class="actions">'+pill('review')+(field&&c.reason==='conflicting dog identity'?'<span class="source-tag">'+esc(c.reason)+'</span>':'')+(c.dog_id?dogLink(c.dog_id,c.dog_name||'Dog #'+c.dog_id):'')+'<span class="source-tag">'+esc(c.source)+' / '+esc(c.source_id)+'</span></div><p>'+esc(c.explanation)+'</p>'+compare+allValues+candidates+mergeDog+choice+'<details><summary>Raw source evidence</summary><div class="review-choices review-raw"><div class="review-choice"><h4>Currently indexed</h4><p class="help">Canonical dog and stored observations</p><pre>'+esc(c.current_raw?JSON.stringify(c.current_raw,null,2):'No indexed evidence recorded.')+'</pre></div><div class="review-choice"><h4>Reported by source</h4><p class="help">Original conflict payload</p><pre>'+esc(JSON.stringify(c.payload,null,2))+'</pre></div></div></details></article>';
 }
+// Manual consolidation is intentionally separate from automatic identity review.
+function mergeSearchHash(id,q,page=1){
+ return '#merge-dog/'+Number(id)+'?'+new URLSearchParams({q,page:String(page)});
+}
+function mergeDogSummary(d,title){
+ const regs=(d.registrations||[]).map(r=>r.registry.toUpperCase()+' '+r.registration.toUpperCase()).join(' · ');
+ return '<div class="review-choice"><h3>'+esc(title)+'</h3><p>'+dogLink(d.id,d.name)+' · #'+Number(d.id)+'</p><p>'+esc([d.dob,d.sex,d.colour,regs].filter(Boolean).join(' · ')||'No further details')+'</p></div>';
+}
+function mergeSearchPage(d,q,result){
+ const rows=result.items.filter(x=>x.id!==d.id);
+ const nav=(label,page,disabled)=>disabled?'':'<a class="secondary" href="'+esc(mergeSearchHash(d.id,q,page))+'">'+label+'</a>';
+ return pageHead('Merge dogs','Find the other indexed record representing the same dog.','<a class="secondary" href="#dog/'+Number(d.id)+'">Cancel</a>')+
+ '<div class="panel">'+mergeDogSummary(d,'Dog to keep')+'<form id="merge-search-form" data-dog="'+Number(d.id)+'" class="toolbar"><input name="q" aria-label="Search dogs" type="search" placeholder="Search name or registration number" value="'+esc(q)+'"><button class="secondary" type="submit">Search</button></form>'+
+ (rows.length?table(['Name','Birth date','Sex','Colour',''],rows.map(x=>[dogLink(x.id,x.name)+' · #'+Number(x.id),esc(x.dob||'—'),esc(x.sex||'—'),esc(x.colour||'—'),'<a class="secondary" href="#merge-dog/'+Number(d.id)+'/'+Number(x.id)+'">Compare & merge</a>'])):empty('No other dogs on this page.'))+
+ '<div class="pagination"><span>Page '+Number(result.page)+' of '+Number(result.total_pages)+'</span><div class="actions">'+nav('Previous',result.page-1,result.page<=1)+nav('Next',result.page+1,result.page>=result.total_pages)+'</div></div></div>';
+}
+function mergePreviewPage(p){
+ const a=p.survivor,b=p.donor;
+ const source=e=>'<li>'+esc(e.source)+(e.source_id?' / '+esc(e.source_id):'')+(e.value?' · '+esc(e.value):'')+(e.url? ' <a href="'+esc(e.url)+'" target="_blank" rel="noopener noreferrer">Open source ↗</a>':'')+(e.files?.length?' · '+esc(e.files.join(', ')):'')+'</li>';
+ const fields=p.fields.map(f=>{
+  const options=f.options||[],conflict=options.length>1;
+  return '<div class="review-choice"><h3>'+esc(f.label)+'</h3>'+
+   (!options.length?'<p class="help">Unknown in both records</p>':conflict?'<label class="field"><span>Choose value to keep</span><select name="'+esc(f.key)+'" required><option value="">Select a value…</option>'+options.map(o=>'<option value="'+esc(o.value)+'">'+esc(o.label)+'</option>').join('')+'</select></label>':'<p><strong>'+esc(options[0].label)+'</strong> <span class="help">Kept automatically</span></p>')+
+   options.map(o=>'<details><summary>'+esc(o.label)+' — source evidence</summary><ul>'+o.evidence.map(source).join('')+'</ul></details>').join('')+'</div>';
+ }).join('');
+ const controls='<div class="actions"><a class="secondary" href="#merge-dog/'+Number(b.id)+'/'+Number(a.id)+'">Swap dog to keep</a><a class="secondary" href="#merge-dog/'+Number(a.id)+'">Choose another dog</a><a class="secondary" href="#dog/'+Number(a.id)+'">Cancel</a></div>';
+ return pageHead('Review manual merge','Confirm both records represent the same dog.',controls)+
+ '<div class="panel"><div class="review-choices">'+mergeDogSummary(a,'Keep this dog ID')+mergeDogSummary(b,'Absorb this dog')+'</div><p><strong>'+Number(p.children)+' distinct indexed offspring</strong> will be linked to the merged dog. Source links, observations and related indexing records are retained.</p>'+
+ (p.blocked?'<p class="help"><strong>Merge unavailable:</strong> '+esc(p.blocked)+'</p>':'')+
+ '<form id="merge-confirm-form" data-dog="'+Number(a.id)+'" data-other="'+Number(b.id)+'" data-token="'+esc(p.token)+'"><div class="review-choices">'+fields+'</div><details><summary>Raw source evidence for both dogs</summary><div class="review-choices review-raw"><div class="review-choice"><h3>'+esc(a.name)+'</h3><pre>'+esc(JSON.stringify(p.survivor_raw,null,2))+'</pre></div><div class="review-choice"><h3>'+esc(b.name)+'</h3><pre>'+esc(JSON.stringify(p.donor_raw,null,2))+'</pre></div></div></details><div class="field"><label class="check"><input type="checkbox" required> I confirm these records are the same dog. The absorbed dog ID will be removed; there is no automatic unmerge.</label></div><p class="help">Conflicting registration numbers not selected will cease to be canonical registrations but remain in the merge audit and original source evidence. Compatible LOF aliases are kept together.</p><button class="primary" type="submit"'+(p.blocked?' disabled':'')+'>Merge dogs</button><p role="alert" id="merge-error"></p></form></div>';
+}
 async function render(){
  const token=++viewToken,hash=location.hash.slice(1)||'overview',page=hash.split(/[/?]/)[0],target=$('#view');
  if(typeof pedigree!=='undefined')pedigree.dispose(hash);
- const section=page==='dog'||page==='manual-dog'?'dogs':page;
+ const section=page==='dog'||page==='manual-dog'||page==='merge-dog'?'dogs':page;
  const titles={overview:'Overview',dogs:'Dogs',roots:'Indexing roots',pedigree:'Pedigree',sources:'Data sources',jobs:'Indexing queue',manual:'Manual queries',review:'Review conflicts'};
  document.querySelectorAll('nav a').forEach(el=>el.classList.toggle('active',el.dataset.nav===section));
  $('#breadcrumb').textContent='Workspace / '+(titles[section]||'Overview');
@@ -312,12 +343,23 @@ async function render(){
   }else if(page==='dog'){
    const id=Number(hash.split('/')[1]);const data=await api('dogs/'+id);if(token!==viewToken)return;const d=data.dog;sourceLocations=data.source_locations||[];
    const node=(p,role)=>p?'<a class="tree-node" href="#dog/'+p.id+'"><small>'+role+'</small><strong>'+esc(p.name)+'</strong><small>'+esc(p.dob||'Unknown birth date')+'</small></a>':'<div class="tree-node"><small>'+role+'</small><strong>Unknown</strong></div>';
-   html=pageHead(d.name,'Dog #'+d.id+' · '+(d.sex==='M'?'Male':d.sex==='F'?'Female':'Unknown sex'),'<div class="actions"><a class="secondary" href="#pedigree/'+d.id+'">Visualize pedigree</a><a class="secondary" href="#manual-dog/'+Number(d.id)+'">Add manual query data</a>'+dogConflictsLink(d,data.pending_conflicts)+'<button class="primary" data-edit="'+d.id+'">'+(data.root?'Configure indexing':'Index this dog')+'</button></div>')+
+   html=pageHead(d.name,'Dog #'+d.id+' · '+(d.sex==='M'?'Male':d.sex==='F'?'Female':'Unknown sex'),'<div class="actions"><a class="secondary" href="#pedigree/'+d.id+'">Visualize pedigree</a><a class="secondary" href="#manual-dog/'+Number(d.id)+'">Add manual query data</a><a class="secondary" href="#merge-dog/'+Number(d.id)+'">Merge with another dog</a>'+dogConflictsLink(d,data.pending_conflicts)+'<button class="primary" data-edit="'+d.id+'">'+(data.root?'Configure indexing':'Index this dog')+'</button></div>')+
    '<div class="grid2"><div class="panel"><h2>Dog details</h2><div class="detail-grid"><div><small>Date of birth</small>'+esc(d.dob||'Unknown')+'</div><div><small>Colour</small>'+esc(d.colour||'Unknown')+'</div></div><h2>Registrations</h2>'+ (d.registrations.length?table(['Registry','Number'],d.registrations.map(r=>[esc(r.registry.toUpperCase()),esc(r.registration.toUpperCase())])):empty('No verified registration'))+'</div>'+
    '<div class="panel"><h2>Parentage</h2><p class="sub">Select a parent to continue through the pedigree.</p><div class="parent-tree"><div class="tree-node current"><small>Selected dog</small><strong>'+esc(d.name)+'</strong></div><div class="connector"></div><div class="tree-parents">'+node(data.parents.sire,'Sire')+node(data.parents.dam,'Dam')+'</div></div></div></div>'+
    '<div class="panel"><h2>Indexed offspring ('+data.children.length+')</h2>'+(data.children.length?table(['Name','Birth date','Sex'],data.children.map(x=>[dogLink(x.id,x.name),esc(x.dob||'—'),esc(x.sex||'—')])):empty('No indexed offspring. Enable offspring indexing to look for descendants.'))+'</div>'+
    '<div class="panel"><h2>Source links and files ('+sourceLocations.length+')</h2><div id="source-locations"></div></div>'+
    '<div class="panel"><h2>Source evidence ('+data.observations.length+')</h2>'+ (data.observations.length?data.observations.map(o=>'<div class="conflict"><details><summary><strong>'+esc(o.source)+'</strong> · '+esc(o.source_id)+' <span class="source-tag">'+esc(date(o.observed_at))+'</span></summary><pre>'+esc(JSON.stringify(o.payload,null,2))+'</pre></details></div>').join(''):empty('No verified source observations yet.'))+'</div>';
+  }else if(page==='merge-dog'){
+   const [route,query='']=hash.split('?'),[,dogID,otherID]=route.split('/'),id=Number(dogID);
+   if(!Number.isSafeInteger(id)||id<1)throw Error('Invalid dog ID.');
+   if(otherID!==undefined){
+    const other=Number(otherID);if(!Number.isSafeInteger(other)||other<1||other===id)throw Error('Choose a different indexed dog.');
+    const preview=await api('dogs/'+id+'/merge/'+other);if(token!==viewToken)return;html=mergePreviewPage(preview);
+   }else{
+    const data=await api('dogs/'+id);if(token!==viewToken)return;
+    const params=new URLSearchParams(query),q=params.get('q')??data.dog.name,page=Math.max(1,Number(params.get('page'))||1);
+    const result=await api('dogs?'+pageQuery({page,size:25},q));if(token!==viewToken)return;html=mergeSearchPage(data.dog,q,result);
+   }
   }else if(page==='pedigree'){
    html=pedigree.page(hash);
   }else if(page==='roots'){
@@ -426,6 +468,20 @@ document.addEventListener('keydown',ev=>{
 });
 document.addEventListener('submit',async ev=>{
  if(ev.target.id==='review-filter-form'){ev.preventDefault();await applyReviewFilters();return}
+ if(ev.target.id==='merge-search-form'){
+  ev.preventDefault();location.hash=mergeSearchHash(ev.target.dataset.dog,ev.target.elements.q.value);return;
+ }
+ if(ev.target.id==='merge-confirm-form'){
+  ev.preventDefault();const form=ev.target,b=form.querySelector('button[type="submit"]');
+  if(b.disabled)return;
+  const choices={};for(const select of form.querySelectorAll('select[name]'))choices[select.name]=select.value;
+  b.disabled=true;const error=form.querySelector('#merge-error');error.textContent='';
+  try{
+   const result=await api('dogs/'+Number(form.dataset.dog)+'/merge/'+Number(form.dataset.other),{token:form.dataset.token,choices});
+   notice('Dogs merged. '+result.offspring+' indexed offspring retained.');location.hash='#dog/'+Number(result.dog_id);
+  }catch(e){error.textContent=e.message;b.disabled=false}
+  return;
+ }
  if(ev.target.id!=='import-form')return;ev.preventDefault();const b=ev.target.querySelector('button');b.disabled=true;
  try{const file=$('#source-file').files[0];if(!file)throw Error('Choose a file');if(file.size>15*1024*1024)throw Error('File too large; split it into smaller batches');const format=file.name.toLowerCase().endsWith('.csv')?'csv':'json';const result=await api('import',{source:$('#source-name').value.trim(),format,filename:file.name,data:await file.text()});notice(result.count+' source records imported.'+(result.generated_ids?' Generated local IDs for '+result.generated_ids+' records.':'')+' Refresh an indexing root to index matching records.');await render()}catch(e){notice(e.message,true)}finally{b.disabled=false}
 });

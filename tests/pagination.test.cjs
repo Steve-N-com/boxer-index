@@ -507,3 +507,15 @@ test('ambiguous candidates show checked duplicate consolidation and specific blo
  assert.match(html,/Keep as separate existing dog/);
  assert.doesNotMatch(html,/data-choice="merge"[^>]*data-candidate="[23]"/);
 });
+
+test('manual merge preview requires conflicting choices and shows evidence', () => {
+  const {run} = fixture(() => { throw Error('unexpected network request'); });
+  const html = run(`mergePreviewPage({survivor:{id:4,name:'First'},donor:{id:8,name:'Second'},children:3,token:'abc',fields:[{key:'name',label:'Name',options:[{value:'First',label:'First',evidence:[{source:'registry',url:'https://example.invalid'}]},{value:'Second',label:'Second',evidence:[]}]},{key:'dob',label:'Date of birth',options:[{value:'2020-01-01',label:'2020-01-01',evidence:[]}]}]})`);
+  assert.match(html, /3 distinct indexed offspring/);
+  assert.match(html, /select name="name" required/);
+  assert.match(html, /Select a value/);
+  assert.match(html, /https:\/\/example.invalid/);
+  assert.match(html, /Kept automatically/);
+  assert.match(html, /data-token="abc"/);
+  assert.match(html, /#merge-dog\/8\/4/);
+});

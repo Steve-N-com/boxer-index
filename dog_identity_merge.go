@@ -65,16 +65,23 @@ func directDogMergePlan(ctx context.Context,q querier,d Dog,source,sid string,r 
  if sire!=nil&&dam!=nil&&*sire==*dam{return block("Merging would assign the same dog to both parent roles.")}
  effective:=combineDogIdentity(d,other,r.Ref)
  for _,dog:=range []Dog{d,other}{ok,e:=reviewIdentityCompatible(ctx,q,dog,effective);if e!=nil{return plan,e};if !ok{return block("Merging would contradict an existing birth date or parent role.")}}
+ reason,e:=mergeReferenceBlock(ctx,q,d,other);if e!=nil{return plan,e};if reason!=""{return block(reason)}
+ plan.Allowed=true;return plan,nil
+}
+
+// Shared integrity guards for automatic and explicit human-reviewed merges.
+func mergeReferenceBlock(ctx context.Context,q querier,d,other Dog)(string,error){
+ blockedMerge:=func(reason string)(string,error){return reason,nil}
  var invalid bool
- e=q.QueryRowContext(ctx,`WITH RECURSIVE a(origin,id) AS (
+ e:=q.QueryRowContext(ctx,`WITH RECURSIVE a(origin,id) AS (
   SELECT id,id FROM dogs WHERE id IN ($1,$2)
   UNION SELECT a.origin,p.id FROM a JOIN dogs d ON d.id=a.id CROSS JOIN LATERAL (VALUES(d.sire_id),(d.dam_id)) p(id) WHERE p.id IS NOT NULL
  ) SELECT EXISTS(SELECT 1 FROM a WHERE origin<>id AND id IN ($1,$2))
  OR EXISTS(SELECT 1 FROM dogs WHERE sire_id IN ($1,$2) AND dam_id IN ($1,$2))`,d.ID,other.ID).Scan(&invalid)
- if e!=nil{return plan,e};if invalid{return block("Merging would create a pedigree cycle or identical parents.")}
+ if e!=nil{return "",e};if invalid{return blockedMerge("Merging would create a pedigree cycle or identical parents.")}
  e=q.QueryRowContext(ctx,`SELECT EXISTS(SELECT 1 FROM roots WHERE dog_id=$2)
  OR EXISTS(SELECT 1 FROM jobs WHERE dog_id IN ($1,$2) AND state='running')`,d.ID,other.ID).Scan(&invalid)
- if e!=nil{return plan,e};if invalid{return block("The other dog is an indexing root or a task is running. Stop the active indexing or retain the root separately before merging.")}
+ if e!=nil{return "",e};if invalid{return blockedMerge("The other dog is an indexing root or a task is running. Stop the active indexing or retain the root separately before merging.")}
  // Do not silently discard conflicting decisions, root hints or conflict
  // payloads. Identical duplicate rows can be folded together.
  e=q.QueryRowContext(ctx,`SELECT
@@ -82,27 +89,39 @@ func directDogMergePlan(ctx context.Context,q querier,d Dog,source,sid string,r 
  OR EXISTS(SELECT 1 FROM conflicts a JOIN conflicts b ON a.source=b.source AND a.source_id=b.source_id AND a.reason=b.reason WHERE a.dog_id=$1 AND b.dog_id=$2 AND a.payload<>b.payload)
  OR EXISTS(SELECT 1 FROM conflict_identity_decisions a JOIN conflict_identity_decisions b ON a.source=b.source AND a.source_id=b.source_id WHERE a.dog_id=$1 AND b.dog_id=$2 AND (a.ref<>b.ref OR a.decision<>b.decision OR (a.target_id<>b.target_id AND NOT(a.target_id IN ($1,$2) AND b.target_id IN ($1,$2)))))
  OR EXISTS(SELECT 1 FROM conflict_identity_decisions WHERE decision='separate' AND dog_id IN ($1,$2) AND target_id IN ($1,$2))`,d.ID,other.ID).Scan(&invalid)
- if e!=nil{return plan,e};if invalid{return block("Existing source hints, conflict reports or identity decisions disagree. Resolve them before merging.")}
- plan.Allowed=true;return plan,nil
+ if e!=nil{return "",e};if invalid{return blockedMerge("Existing source hints, conflict reports or identity decisions disagree. Resolve them before merging.")}
+ return "",nil
 }
 
 // Consolidate only a checked duplicate with no independent indexing root.
 // The selected dog's ID survives. Move all references in the same transaction.
-func consolidateReviewDogs(ctx context.Context,tx *sql.Tx,d,other Dog,c reviewItem)error{
+func lockDogMergeJobs(ctx context.Context,tx *sql.Tx,d,other int64)error{
  // Worker claims don't take the advisory lock; lock these rows before
  // rechecking the plan so no absorbed job can start during the merge.
- rows,e:=tx.QueryContext(ctx,"SELECT id FROM jobs WHERE dog_id IN ($1,$2) ORDER BY id FOR UPDATE",d.ID,other.ID)
+ rows,e:=tx.QueryContext(ctx,"SELECT id FROM jobs WHERE dog_id IN ($1,$2) ORDER BY id FOR UPDATE",d,other)
  if e!=nil{return e}
  for rows.Next(){var id int64;if e=rows.Scan(&id);e!=nil{rows.Close();return e}}
  e=rows.Err();rows.Close();if e!=nil{return e}
+ return nil
+}
+func consolidateReviewDogs(ctx context.Context,tx *sql.Tx,d,other Dog,c reviewItem)error{
+ if e:=lockDogMergeJobs(ctx,tx,d.ID,other.ID);e!=nil{return e}
  plan,e:=directDogMergePlan(ctx,tx,d,c.Source,c.SourceID,c.record);if e!=nil{return e}
  if !plan.Allowed||plan.Donor.ID!=other.ID{return errReviewInvalid}
  effective:=combineDogIdentity(d,other,c.record.Ref)
- if _,e=tx.ExecContext(ctx,"INSERT INTO dog_merge_history(absorbed_id,survivor_id,conflict_id,absorbed_snapshot,survivor_snapshot) VALUES($1,$2,$3,$4,$5)",other.ID,d.ID,c.ID,string(jsonBytes(other)),string(jsonBytes(d)));e!=nil{return e}
- // Adopt only missing canonical values. The checks above guarantee that
- // the adopted parents/children cannot introduce a cycle or invalid role.
- if _,e=tx.ExecContext(ctx,`UPDATE dogs SET dob=COALESCE(dob,NULLIF($3,'')::date),sex=CASE WHEN sex='' THEN $4 ELSE sex END,
- colour=CASE WHEN colour='' THEN $5 ELSE colour END,sire_id=COALESCE(sire_id,$6),dam_id=COALESCE(dam_id,$7) WHERE id=$1 AND id<>$2`,d.ID,other.ID,effective.DOB,effective.Sex,other.Colour,other.SireID,other.DamID);e!=nil{return e}
+ merged:=d
+ merged.DOB,merged.Sex=effective.DOB,effective.Sex
+ if merged.Colour==""{merged.Colour=other.Colour}
+ if merged.SireID==nil{merged.SireID=other.SireID}
+ if merged.DamID==nil{merged.DamID=other.DamID}
+ return consolidateDogs(ctx,tx,d,other,c.ID,merged)
+}
+
+// Move references and preserve original snapshots in the same transaction.
+// Both callers must validate the final pedigree and lock affected jobs first.
+func consolidateDogs(ctx context.Context,tx *sql.Tx,d,other Dog,conflictID int64,merged Dog)error{
+ if _,e:=tx.ExecContext(ctx,"INSERT INTO dog_merge_history(absorbed_id,survivor_id,conflict_id,absorbed_snapshot,survivor_snapshot) VALUES($1,$2,$3,$4,$5)",other.ID,d.ID,conflictID,string(jsonBytes(other)),string(jsonBytes(d)));e!=nil{return e}
+ if _,e:=tx.ExecContext(ctx,`UPDATE dogs SET name=$3,norm=$4,dob=NULLIF($5,'')::date,sex=$6,colour=$7,sire_id=$8,dam_id=$9 WHERE id=$1 AND id<>$2`,d.ID,other.ID,merged.Name,normalize(merged.Name),merged.DOB,merged.Sex,merged.Colour,merged.SireID,merged.DamID);e!=nil{return e}
  // Reassign duplicate source identities and children; no source is lost.
  statements:=[]string{
   "UPDATE registrations SET dog_id=$1 WHERE dog_id=$2",
@@ -141,8 +160,8 @@ func consolidateReviewDogs(ctx context.Context,tx *sql.Tx,d,other Dog,c reviewIt
   "DELETE FROM ancestor_index_cache WHERE dog_id IN ($1,$2)",
   "DELETE FROM dogs WHERE id=$2 AND id<>$1",
  }
- for i,stmt:=range statements{if _,e=tx.ExecContext(ctx,stmt,d.ID,other.ID);e!=nil{return fmt.Errorf("consolidate dog references step %d: %w",i,e)}}
- if _,e=tx.ExecContext(ctx,"UPDATE ancestor_cache_revision SET revision=revision+1 WHERE id=1");e!=nil{return e}
+ for i,stmt:=range statements{if _,e:=tx.ExecContext(ctx,stmt,d.ID,other.ID);e!=nil{return fmt.Errorf("consolidate dog references step %d: %w",i,e)}}
+ if _,e:=tx.ExecContext(ctx,"UPDATE ancestor_cache_revision SET revision=revision+1 WHERE id=1");e!=nil{return e}
  return nil
 }
 
